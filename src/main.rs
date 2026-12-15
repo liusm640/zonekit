@@ -1,0 +1,1137 @@
+#![windows_subsystem = "windows"]
+
+//! zonekit —— 自由画布窗口分区（Alt+拖动吸附 + Win+方向键），Rust 版。
+//!
+//! 设计目标：常驻内存小、命中切换 <4ms、不阻塞输入钩子。
+
+mod canvas;
+#[cfg(feature = "gpu")]
+mod gpu;
+mod config;
+mod snap;
+mod win;
+mod zones;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use canvas::Canvas;
+use config::{Config, Trigger};
+use zones::{Monitor, Rect};
+
+const TIMER_ID: usize = 1;
+const TICK_MS: u32 = 16;
+
+// ---- 钩子 → 主循环的极轻状态 ----
+static MOUSE_PACK: AtomicI64 = AtomicI64::new(0);
+static MOUSE_DOWN: AtomicBool = AtomicBool::new(false);
+static RMOUSE_DOWN: AtomicBool = AtomicBool::new(false);
+
+fn pack(x: i32, y: i32) -> i64 {
+    ((x as i64) << 32) | (y as u32 as i64)
+}
+
+fn unpack(v: i64) -> (i32, i32) {
+    ((v >> 32) as i32, v as u32 as i32)
+}
+
+/// 键盘钩子用的最小快照（避免和主循环抢画布锁）。
+struct HotkeyCtx {
+    zones: Vec<Rect>,
+    work: Rect,
+    enabled: bool,
+    horizontal: bool,
+    vertical: bool,
+}
+
+static HOTKEY: OnceLock<Mutex<HotkeyCtx>> = OnceLock::new();
+
+fn hotkey_ctx() -> &'static Mutex<HotkeyCtx> {
+    HOTKEY.get_or_init(|| {
+        Mutex::new(HotkeyCtx {
+            zones: Vec::new(),
+            work: Rect { l: 0, t: 0, r: 0, b: 0 },
+            enabled: true,
+            horizontal: true,
+            vertical: false,
+        })
+    })
+}
+
+struct App {
+    cfg: Config,
+    canvas: Option<Canvas>,
+    monitors: Vec<Monitor>,
+    work: Option<Rect>,
+    zones: Vec<Rect>,
+    self_pid: u32,
+    pressed: bool,
+    dragging: bool,
+    hwnd: win::HWND,
+    rect0: Option<Rect>,
+    armed_at: Option<Instant>,
+    last_trigger_seen: Option<Instant>,
+    hit: Option<usize>,
+    trigger: Trigger,
+    pause_until: Option<Instant>,
+    preview_until: Option<Instant>,
+    last_beat: Instant,
+    reload_at: Option<Instant>,
+    session_probe: Instant,
+    mon_probe: Instant,
+    mon_sig: u64,
+    inactive_hits: u32,
+}
+
+static APP: OnceLock<Mutex<App>> = OnceLock::new();
+static LAST_TRIG: AtomicBool = AtomicBool::new(false);
+static VERBOSE: AtomicBool = AtomicBool::new(false);
+
+pub fn verbose() -> bool {
+    VERBOSE.load(Ordering::Relaxed)
+}
+
+#[repr(C)]
+pub struct ExceptionRecord {
+    pub code: u32,
+    pub flags: u32,
+    pub record: *mut core::ffi::c_void,
+    pub address: *mut core::ffi::c_void,
+    pub num_params: u32,
+    pub info: [usize; 15],
+}
+
+#[repr(C)]
+pub struct ExceptionPointers {
+    pub record: *mut ExceptionRecord,
+    pub context: *mut core::ffi::c_void,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn SetUnhandledExceptionFilter(
+        filter: Option<unsafe extern "system" fn(*mut ExceptionPointers) -> i32>,
+    ) -> isize;
+}
+
+unsafe extern "system" fn crash_filter(p: *mut ExceptionPointers) -> i32 {
+    if !p.is_null() && !(*p).record.is_null() {
+        let rec = (*p).record;
+        logln(&format!(
+            "[fatal] unhandled exception code={:#010x} addr={:p}",
+            (*rec).code, (*rec).address
+        ));
+    } else {
+        logln("[fatal] unhandled exception (no record)");
+    }
+    1 // EXCEPTION_EXECUTE_HANDLER
+}
+
+fn getattr_trigger(_a: &App) -> bool {
+    LAST_TRIG.load(Ordering::Relaxed)
+}
+
+fn set_trigger_seen(_a: &mut App, v: bool) {
+    LAST_TRIG.store(v, Ordering::Relaxed);
+}
+
+fn app() -> &'static Mutex<App> {
+    APP.get()
+        .expect("app not initialized")
+}
+
+impl App {
+    fn reload(&mut self) {
+        self.cfg = Config::load(&config_path());
+        self.trigger = self.cfg.trigger.trigger();
+        if let Some(c) = self.canvas.as_mut() {
+            c.invalidate();
+        }
+        self.refresh_layout();
+        self.warm();
+        logln("[app] config reloaded");
+    }
+
+    fn preview(&mut self) {
+        if let (Some(work), zs) = (self.work, self.zones.clone()) {
+            let cfg = self.cfg.clone();
+            let scale = self.scale_hint();
+            let canvas = self.ensure_canvas();
+            canvas.show(work, &zs, Some(0), &cfg, scale);
+            self.preview_until = Some(Instant::now() + Duration::from_secs(3));
+            logln("[app] preview canvas 3s");
+        }
+    }
+
+    fn refresh_layout(&mut self) {
+        self.monitors = zones::monitors();
+        if self.monitors.is_empty() {
+            return;
+        }
+        let (mx, my) = unpack(MOUSE_PACK.load(Ordering::Relaxed));
+        let mon = zones::monitor_at(&self.monitors, mx, my)
+            .or_else(|| self.monitors.first())
+            .cloned();
+        if let Some(m) = mon {
+            self.work = Some(m.work);
+            self.zones = zones::zones_px(&self.cfg.zones, m.work, self.cfg.canvas.gap, self.cfg.canvas.overlap_px);
+            let cfg_scale = m.scale();
+            let mut hk = hotkey_ctx().lock().unwrap();
+            hk.zones = self.zones.clone();
+            hk.work = m.work;
+            hk.enabled = self.cfg.hotkeys.enabled;
+            hk.horizontal = self.cfg.hotkeys.horizontal;
+            hk.vertical = self.cfg.hotkeys.vertical;
+            drop(hk);
+            let _ = cfg_scale;
+            if let Some(c) = self.canvas.as_mut() {
+                c.invalidate();
+            }
+        }
+    }
+
+    fn scale_hint(&self) -> f64 {
+        let (mx, my) = unpack(MOUSE_PACK.load(Ordering::Relaxed));
+        zones::monitor_at(&self.monitors, mx, my)
+            .map(|m| m.scale())
+            .unwrap_or(1.0)
+    }
+
+    fn ensure_canvas(&mut self) -> &mut Canvas {
+        if self.canvas.is_none() {
+            self.canvas = Canvas::new(&self.cfg);
+        }
+        self.canvas.as_mut().expect("canvas")
+    }
+
+    fn warm(&mut self) {
+        let (Some(work), zones) = (self.work, self.zones.clone()) else {
+            return;
+        };
+        let cfg = self.cfg.clone();
+        let scale = self.scale_hint();
+        let canvas = self.ensure_canvas();
+        let _ = canvas.warm(work, &zones, &cfg, scale);
+    }
+
+    fn trigger_down(&self) -> bool {
+        #[inline]
+        fn vk_down(vk: i32) -> bool {
+            unsafe { win::GetAsyncKeyState(vk) as u16 & 0x8000 != 0 }
+        }
+        let by_key = match self.trigger {
+            Trigger::Alt => vk_down(win::VK_MENU),
+            Trigger::Ctrl => vk_down(win::VK_CONTROL),
+            Trigger::Shift => vk_down(win::VK_SHIFT),
+            Trigger::RightClick => RMOUSE_DOWN.load(Ordering::Relaxed),
+            Trigger::None => false,
+        };
+        by_key
+            || (self.cfg.trigger.right_click_too && self.trigger != Trigger::RightClick
+                && RMOUSE_DOWN.load(Ordering::Relaxed))
+    }
+
+    fn tick(&mut self) {
+        if self.last_beat.elapsed().as_secs() >= 30 {
+            self.last_beat = Instant::now();
+            logln(&format!(
+                "[beat] alive zones={} pressed={} dragging={}",
+                self.zones.len(), self.pressed, self.dragging
+            ));
+        }
+        static FIRST: AtomicBool = AtomicBool::new(true);
+        if FIRST.swap(false, Ordering::Relaxed) {
+            logln("[app] first tick");
+        }
+        if let Some(until) = self.pause_until {
+            if Instant::now() < until {
+                return;
+            }
+            self.pause_until = None;
+        }
+        if self.mon_probe.elapsed().as_secs() >= 2 {
+            self.mon_probe = Instant::now();
+            let ms = zones::monitors();
+            let sig = monitors_sig(&ms);
+            if self.mon_sig != 0 && sig != self.mon_sig {
+                logln("[app] monitor signature changed -> reload in 400ms");
+                self.monitors = ms;
+                self.reload_at = Some(Instant::now() + Duration::from_millis(400));
+            }
+            self.mon_sig = sig;
+        }
+        if self.session_probe.elapsed().as_secs() >= 5 {
+            self.session_probe = Instant::now();
+            let state = session_connect_state();
+            // 0=Active 4=Disconnected(RDP 断开，**必须继续运行**，重连还是同一会话)
+            // 5=Idle 8=Down 才是会话真的要没了
+            if state == 5 || state == 8 {
+                self.inactive_hits += 1;
+                if self.inactive_hits >= 3 {
+                    logln(&format!(
+                        "[zonekit] session gone (state={state}) -> exit"
+                    ));
+                    unsafe { win::PostQuitMessage(0) };
+                }
+            } else {
+                if state == 4 && self.inactive_hits == 0 {
+                    self.inactive_hits = 0;
+                    logln("[zonekit] session disconnected (RDP 断开)，继续常驻");
+                }
+                self.inactive_hits = 0;
+            }
+        }
+        if let Some(at) = self.reload_at {
+            if Instant::now() >= at {
+                self.reload_at = None;
+                if let Some(c) = self.canvas.as_mut() {
+                    c.invalidate();
+                }
+                self.refresh_layout();
+                self.warm();
+                logln("[app] layout reloaded after display change");
+            }
+        }
+        if let Some(t) = self.preview_until {
+            if Instant::now() >= t {
+                if let Some(c) = self.canvas.as_mut() {
+                    c.hide();
+                }
+                self.preview_until = None;
+            }
+        }
+        let down = MOUSE_DOWN.load(Ordering::Relaxed);
+        let (mx, my) = unpack(MOUSE_PACK.load(Ordering::Relaxed));
+
+        let trig = self.trigger_down();
+        if trig != getattr_trigger(self) {
+            if VERBOSE.load(Ordering::Relaxed) {
+                logln(&format!("[app] trigger {} (vk={:?})", trig, self.trigger));
+            }
+            set_trigger_seen(self, trig);
+        }
+        if trig {
+            self.last_trigger_seen = Some(Instant::now());
+        }
+
+        if down && !self.pressed {
+            self.on_down(mx, my);
+        } else if down && self.pressed {
+            self.on_move(mx, my);
+        } else if !down && self.pressed {
+            self.on_up(mx, my);
+        }
+    }
+
+    fn on_down(&mut self, x: i32, y: i32) {
+        let _ = &x;
+        let cand = snap::is_candidate(
+            snap::root_from_point(x, y),
+            self.self_pid,
+            &self.cfg.behavior.exclude_procs,
+            self.cfg.behavior.disable_when_maximized,
+            self.cfg.behavior.exclude_tool_windows,
+        );
+        if !cand {
+            let h = snap::root_from_point(x, y);
+            logln(&format!(
+                "[miss] down ({x},{y}) 窗口被排除 hwnd={h:#x} class={} proc={}",
+                snap::class_name(h),
+                snap::proc_name(h)
+            ));
+        } else if VERBOSE.load(Ordering::Relaxed) {
+            let h = snap::root_from_point(x, y);
+            logln(&format!("[app] down ({x},{y}) hwnd={h:#x} cand=true"));
+        }
+        self.pressed = true;
+        self.dragging = false;
+        self.hit = None;
+        self.armed_at = None;
+        self.hwnd = snap::root_from_point(x, y);
+        self.rect0 = snap::window_rect(self.hwnd);
+        if !snap::is_candidate(
+            self.hwnd,
+            self.self_pid,
+            &self.cfg.behavior.exclude_procs,
+            self.cfg.behavior.disable_when_maximized,
+            self.cfg.behavior.exclude_tool_windows,
+        ) {
+            self.hwnd = 0;
+            self.rect0 = None;
+            return;
+        }
+        if self.cfg.behavior.disable_when_fullscreen {
+            if let Some(r) = snap::visible_rect(self.hwnd) {
+                if let Some(mon) = zones::monitor_at(&self.monitors, r.l, r.t) {
+                    if zones::is_fullscreen(self.hwnd, r, mon) {
+                        self.hwnd = 0;
+                        self.rect0 = None;
+                    }
+                }
+            }
+        }
+    }
+
+    fn on_move(&mut self, x: i32, y: i32) {
+        if self.hwnd == 0 {
+            return;
+        }
+        let Some(rect) = snap::window_rect(self.hwnd) else { return };
+        if !self.dragging {
+            if let Some(r0) = self.rect0 {
+                let moved = (rect.l - r0.l).abs() + (rect.t - r0.t).abs();
+                if moved >= self.cfg.behavior.drag_threshold {
+                    self.dragging = true;
+                    logln(&format!(
+                        "[drag] start hwnd={:#x} class={} proc={} rect=({},{},{},{})",
+                        self.hwnd,
+                        snap::class_name(self.hwnd),
+                        snap::proc_name(self.hwnd),
+                        rect.l, rect.t, rect.r, rect.b
+                    ));
+                }
+            }
+        }
+        if !self.dragging {
+            return;
+        }
+        if self.trigger_down() {
+            self.armed_at = Some(Instant::now());
+        }
+        if self.armed_at.is_none() {
+            // 从未激活：不显示（Alt 一直没按）
+            if let Some(c) = self.canvas.as_mut() {
+                c.hide();
+            }
+            return;
+        }
+        // 鼠标所在显示器 → zones（按 work 缓存，避免每帧重算）
+        let mon = zones::monitor_at(&self.monitors, x, y).cloned();
+        let Some(mon) = mon else { return };
+        if self.work != Some(mon.work) || self.zones.is_empty() {
+            self.zones = zones::zones_px(
+                &self.cfg.zones,
+                mon.work,
+                self.cfg.canvas.gap,
+                self.cfg.canvas.overlap_px,
+            );
+            self.work = Some(mon.work);
+        }
+        let zs = self.zones.clone();
+        let hit = zones::pick_nearest(&zs, x, y, self.cfg.canvas.huge_zone_ratio, self.cfg.canvas.huge_zone_center_radius);
+        self.hit = hit;
+        let cfg = self.cfg.clone();
+        let canvas = self.ensure_canvas();
+        canvas.show(mon.work, &zs, hit, &cfg, mon.scale());
+    }
+
+    fn on_up(&mut self, x: i32, y: i32) {
+        let was_drag = self.dragging;
+        let armed = self.armed_at.is_some()
+            || self
+                .last_trigger_seen
+                .map_or(false, |t| t.elapsed() < Duration::from_millis(1500));
+        if let Some(c) = self.canvas.as_mut() {
+            c.hide();
+        }
+        if was_drag {
+            logln(&format!(
+                "[drag] end hwnd={:#x} armed={armed} target={}",
+                self.hwnd,
+                self.hit.map(|i| i as i64).unwrap_or(-1)
+            ));
+            if !armed {
+                logln("[miss] 拖了但没检测到触发键（Alt/右键 都没被读到）");
+            }
+        }
+        if was_drag && armed && self.hwnd != 0 {
+            let mon = zones::monitor_at(&self.monitors, x, y).cloned();
+            if let Some(mon) = mon {
+                let zs = if self.work == Some(mon.work) && !self.zones.is_empty() {
+                    self.zones.clone()
+                } else {
+                    zones::zones_px(&self.cfg.zones, mon.work, self.cfg.canvas.gap, self.cfg.canvas.overlap_px)
+                };
+                if let Some(idx) = zones::pick_nearest(&zs, x, y, self.cfg.canvas.huge_zone_ratio, self.cfg.canvas.huge_zone_center_radius) {
+                    logln(&format!("[drag] up ({x},{y}) -> zone {} (zones={})", idx + 1, zs.len()));
+                    let ok = snap::snap_to(self.hwnd, zs[idx]);
+                    if ok {
+                        if verbose() {
+                            logln(&format!("[app] snap zone={} ok", idx + 1));
+                        }
+                    } else {
+                        logln(&format!(
+                            "[miss] 吸附失败 zone={} proc={} （窗口拒绝改变位置/尺寸）",
+                            idx + 1,
+                            snap::proc_name(self.hwnd)
+                        ));
+                    }
+                }
+            }
+        }
+        self.pressed = false;
+        self.dragging = false;
+        self.hwnd = 0;
+        self.rect0 = None;
+        self.hit = None;
+        self.armed_at = None;
+    }
+}
+
+// ---------------- 钩子 ----------------
+
+unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM) -> win::LRESULT {
+    if code >= 0 {
+        let info = &*(lp as *const win::MSLLHOOKSTRUCT);
+        match wp {
+            win::WM_LBUTTONDOWN => {
+                MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
+                MOUSE_DOWN.store(true, Ordering::Relaxed);
+                if VERBOSE.load(Ordering::Relaxed) {
+                    logln(&format!("[hook] LDOWN ({},{})", info.pt.x, info.pt.y));
+                }
+            }
+            win::WM_LBUTTONUP => {
+                MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
+                MOUSE_DOWN.store(false, Ordering::Relaxed);
+                if VERBOSE.load(Ordering::Relaxed) {
+                    logln(&format!("[hook] LUP ({},{})", info.pt.x, info.pt.y));
+                }
+            }
+            win::WM_MOUSEMOVE => {
+                MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
+            }
+            win::WM_RBUTTONDOWN => {
+                RMOUSE_DOWN.store(true, Ordering::Relaxed);
+            }
+            win::WM_RBUTTONUP => {
+                RMOUSE_DOWN.store(false, Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+    win::CallNextHookEx(0, code, wp, lp)
+}
+
+unsafe fn win_key_down() -> bool {
+    (win::GetAsyncKeyState(win::VK_LWIN) as u16 & 0x8000 != 0)
+        || (win::GetAsyncKeyState(win::VK_RWIN) as u16 & 0x8000 != 0)
+}
+
+unsafe extern "system" fn keyboard_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM) -> win::LRESULT {
+    if code >= 0 && (wp == win::WM_KEYDOWN || wp == win::WM_SYSKEYDOWN) {
+        let kb = &*(lp as *const win::KBDLLHOOKSTRUCT);
+        let vk = kb.vkCode as i32;
+        let dir = match vk {
+            win::VK_LEFT => Some((-1, 0)),
+            win::VK_RIGHT => Some((1, 0)),
+            win::VK_UP => Some((0, -1)),
+            win::VK_DOWN => Some((0, 1)),
+            _ => None,
+        };
+        if let Some((dx, dy)) = dir {
+            if win_key_down() {
+                if let Some(mut ctx) = hotkey_ctx().try_lock().ok() {
+                    let horizontal = dx != 0;
+                    let allowed = ctx.enabled && ((horizontal && ctx.horizontal) || (!horizontal && ctx.vertical));
+                    if allowed {
+                        let hwnd = win::GetForegroundWindow();
+                        if hwnd != 0 {
+                            if let Some(cur) = snap::zone_of_window(&ctx.zones, hwnd) {
+                                if let Some(next) = zones::neighbor(&ctx.zones, cur, dx, dy) {
+                                    if snap::snap_to(hwnd, ctx.zones[next]) {
+                                        drop(ctx);
+                                        return 1; // 吞掉 Win+方向，阻止系统 Aero Snap
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    win::CallNextHookEx(0, code, wp, lp)
+}
+
+// ---------------- 消息窗口 ----------------
+
+const MSG_CLASS: &str = "ZoneKitMsgWnd";
+const TRAY_ID: u32 = 0x5A4B;
+const WM_TRAY: win::UINT = win::WM_APP + 1;
+
+/// 优先用 exe 同目录的 zonekit.ico（用户可自行替换），缺失时回退系统默认图标
+fn load_app_icon() -> isize {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let ico = dir.join("zonekit.ico");
+            if ico.exists() {
+                let w = win::wide(&ico.to_string_lossy());
+                let h = unsafe {
+                    win::LoadImageW(
+                        0,
+                        w.as_ptr(),
+                        win::IMAGE_ICON,
+                        0,
+                        0,
+                        win::LR_LOADFROMFILE | win::LR_DEFAULTSIZE,
+                    )
+                };
+                if h != 0 {
+                    logln("[zonekit] tray icon: zonekit.ico");
+                    return h;
+                }
+            }
+        }
+    }
+    unsafe { win::LoadIconW(0, win::IDI_APPLICATION) }
+}
+
+unsafe fn tray_add(hwnd: win::HWND) {
+    let mut nid = win::NOTIFYICONDATAW::default();
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ID;
+    nid.uFlags = win::NIF_MESSAGE | win::NIF_ICON | win::NIF_TIP;
+    nid.uCallbackMessage = WM_TRAY;
+    nid.hIcon = load_app_icon();
+    let tip = win::wide("zonekit 右键：设置 / 重载 / 预览 / 退出");
+    let n = tip.len().min(127);
+    nid.szTip[..n].copy_from_slice(&tip[..n]);
+    win::Shell_NotifyIconW(win::NIM_ADD, &nid);
+}
+
+unsafe fn tray_remove(hwnd: win::HWND) {
+    let mut nid = win::NOTIFYICONDATAW::default();
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ID;
+    win::Shell_NotifyIconW(win::NIM_DELETE, &nid);
+}
+
+unsafe fn show_menu(hwnd: win::HWND) {
+    let menu = win::CreatePopupMenu();
+    if menu == 0 {
+        return;
+    }
+    for (text, id) in [
+        ("打开配置 config.toml", 1usize),
+        ("重载配置", 2),
+        ("预览画布（3 秒）", 3),
+        ("退出 zonekit", 4),
+    ] {
+        let w = win::wide(text);
+        win::AppendMenuW(menu, win::MF_STRING, id, w.as_ptr());
+    }
+    let mut pt = win::POINT::default();
+    win::GetCursorPos(&mut pt);
+    win::SetForegroundWindow(hwnd);
+    let cmd = win::TrackPopupMenu(
+        menu,
+        win::TPM_RIGHTBUTTON | win::TPM_RETURNCMD,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        std::ptr::null(),
+    );
+    win::DestroyMenu(menu);
+    match cmd {
+        1 => open_config(),
+        2 => {
+            if let Ok(mut a) = app().try_lock() {
+                a.reload();
+            }
+        }
+        3 => {
+            if let Ok(mut a) = app().try_lock() {
+                a.preview();
+            }
+        }
+        4 => win::PostQuitMessage(0),
+        _ => {}
+    }
+}
+
+unsafe extern "system" fn msg_proc(hwnd: win::HWND, msg: win::UINT, wp: win::WPARAM, lp: win::LPARAM) -> win::LRESULT {
+    match msg {
+        win::WM_TIMER => {
+            static ONCE: AtomicBool = AtomicBool::new(false);
+            match app().try_lock() {
+                Ok(mut a) => a.tick(),
+                Err(_) => {
+                    if !ONCE.swap(true, Ordering::Relaxed) {
+                        logln("[app] timer: lock busy");
+                    }
+                }
+            }
+            0
+        }
+        win::WM_DISPLAYCHANGE | win::WM_SETTINGCHANGE | win::WM_DPICHANGED => {
+            if let Ok(mut a) = app().try_lock() {
+                // RDP 连接/分辨率变化会连续来几条消息，抓完抖动期再重载
+                a.reload_at = Some(Instant::now() + Duration::from_millis(800));
+                logln("[app] display change -> reload in 800ms");
+            }
+            0
+        }
+        x if x == WM_TRAY => {
+            if lp as u32 == win::WM_RBUTTONUP_MSG {
+                unsafe { show_menu(hwnd) };
+            }
+            0
+        }
+        win::WM_COMMAND => {
+            let id = (wp & 0xFFFF) as u32;
+            unsafe {
+                if id >= 1 && id <= 4 {
+                    // 复用菜单分支
+                    let menu = win::CreatePopupMenu();
+                    let _ = menu;
+                    match id {
+                        1 => open_config(),
+                        2 => {
+                            if let Ok(mut a) = app().try_lock() {
+                                a.reload();
+                            }
+                        }
+                        3 => {
+                            if let Ok(mut a) = app().try_lock() {
+                                a.preview();
+                            }
+                        }
+                        4 => win::PostQuitMessage(0),
+                        _ => {}
+                    }
+                }
+            }
+            0
+        }
+        win::WM_DESTROY => {
+            win::PostQuitMessage(0);
+            0
+        }
+        _ => win::DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
+/// 无控制台：所有诊断同时写 %LOCALAPPDATA%\zonekit\zonekit.log
+fn logln(msg: &str) {
+    use std::io::Write;
+    use std::sync::{Mutex, OnceLock};
+    static FILE: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
+    let slot = FILE.get_or_init(|| {
+        let path = std::env::var("LOCALAPPDATA")
+            .map(|d| std::path::Path::new(&d).join("zonekit").join("zonekit.log"))
+            .unwrap_or_else(|_| std::path::PathBuf::from("zonekit.log"));
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        Mutex::new(
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+                .ok(),
+        )
+    });
+    if let Ok(mut guard) = slot.lock() {
+        if let Some(f) = guard.as_mut() {
+            let _ = writeln!(f, "{msg}");
+        }
+    }
+}
+
+macro_rules! out {
+    ($($arg:tt)*) => {{ logln(&format!($($arg)*)); }};
+}
+
+const DEFAULT_CONFIG_TOML: &str = include_str!("../config.toml");
+
+/// 用记事本打开配置（不依赖 .toml 文件关联）
+fn open_config() {
+    unsafe {
+        let path = ensure_config();
+        let exe = win::wide("notepad.exe");
+        let params = win::wide(&format!("\"{}\"", path.to_string_lossy()));
+        let op = win::wide("open");
+        win::ShellExecuteW(
+            0,
+            op.as_ptr(),
+            exe.as_ptr(),
+            params.as_ptr(),
+            std::ptr::null(),
+            win::SW_SHOWNORMAL,
+        );
+    }
+    logln("[app] open config in notepad");
+}
+
+/// 保证配置文件存在（首次运行就写一份带注释的默认配置）
+fn ensure_config() -> PathBuf {
+    let p = config_path();
+    if !p.exists() {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let _ = std::fs::write(&p, DEFAULT_CONFIG_TOML);
+    }
+    p
+}
+
+type WtsQueryFn = unsafe extern "system" fn(
+    isize,
+    u32,
+    u32,
+    *mut *mut u16,
+    *mut u32,
+) -> i32;
+
+/// 当前会话连接状态：0 = WTSActive，其它（4=Disconnected 等）表示这个会话已经不在前台了。
+fn session_connect_state() -> i32 {
+    use std::sync::OnceLock;
+    static FN: OnceLock<usize> = OnceLock::new();
+    let addr = *FN.get_or_init(|| {
+        win::proc_addr("wtsapi32.dll", "WTSQuerySessionInformationW") as usize
+    });
+    if addr == 0 {
+        return 0; // 查不到就当作活跃，绝不误退
+    }
+    let f: WtsQueryFn = unsafe { std::mem::transmute(addr) };
+    let mut buf: *mut u16 = std::ptr::null_mut();
+    let mut bytes: u32 = 0;
+    let ok = unsafe { f(0, 0xFFFF_FFFF, 8 /* WTSConnectState */, &mut buf, &mut bytes) };
+    if ok == 0 || buf.is_null() || bytes < 4 {
+        return 0;
+    }
+    let state = unsafe { *(buf as *const i32) };
+    unsafe {
+        win::LocalFree(buf as isize);
+    }
+    state
+}
+
+fn monitors_sig(ms: &[zones::Monitor]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    for m in ms {
+        m.device.hash(&mut h);
+        m.work.l.hash(&mut h);
+        m.work.t.hash(&mut h);
+        m.work.r.hash(&mut h);
+        m.work.b.hash(&mut h);
+        m.dpi.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn config_path() -> PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+        let beside = dir.join("config.toml");
+        if beside.exists() {
+            return beside;
+        }
+    }
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let p = PathBuf::from(appdata).join("zonekit").join("config.toml");
+        if p.exists() {
+            return p;
+        }
+    }
+    PathBuf::from("config.toml")
+}
+
+/// 守护模式：由脱离 DSH 进程树的启动方式（WMI / 登录项）拉起，
+/// 每 2 秒看一眼主实例在不在（靠单实例 mutex 探测），不在就把它拉起来。
+fn watchdog_loop() {
+    use std::process::Command;
+    use std::time::Duration;
+
+    let watchdog_mutex = win::wide("Local\\zonekit_watchdog");
+    let m = unsafe { win::CreateMutexW(std::ptr::null(), 0, watchdog_mutex.as_ptr()) };
+    if m != 0 && unsafe { win::GetLastError() } == 183 {
+        logln("[watchdog] already running");
+        return;
+    }
+    logln("[watchdog] started");
+
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("zonekit.exe"));
+    loop {
+        let name = win::wide("Local\\zonekit_single_instance");
+        let probe = unsafe { win::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        let mut running = false;
+        if probe != 0 {
+            running = unsafe { win::GetLastError() } == 183;
+            unsafe { win::CloseHandle(probe) };
+        }
+        if !running {
+            match Command::new(&exe).spawn() {
+                Ok(child) => logln(&format!("[watchdog] started zonekit pid={}", child.id())),
+                Err(e) => logln(&format!("[watchdog] spawn failed: {e}")),
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+fn main() {
+    unsafe {
+        SetUnhandledExceptionFilter(Some(crash_filter));
+    }
+    std::panic::set_hook(Box::new(|info| {
+        logln(&format!("[panic] {info}"));
+    }));
+    unsafe {
+        win::SetProcessDpiAwarenessContext(-4); // PER_MONITOR_AWARE_V2
+    }
+    let cfg_path = ensure_config();
+    let cfg = Config::load(&cfg_path);
+    out!("[zonekit] config: {}", cfg_path.display());
+    out!(
+        "[zonekit] zones={} trigger={} hotkeys={}",
+        cfg.zones.len(),
+        cfg.trigger.key,
+        cfg.hotkeys.enabled
+    );
+
+    let args: Vec<String> = std::env::args().collect();
+    if args.iter().any(|a| a == "-v" || a == "--verbose") {
+        VERBOSE.store(true, Ordering::Relaxed);
+    }
+    if args.iter().any(|a| a == "--watchdog") {
+        watchdog_loop();
+        return;
+    }
+    if args.iter().any(|a| a == "--open-config") {
+        open_config();
+        return;
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--pick") {
+        let x: i32 = args.get(pos + 1).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let y: i32 = args.get(pos + 2).and_then(|v| v.parse().ok()).unwrap_or(0);
+        let mons = zones::monitors();
+        if let Some(mon) = mons.first() {
+            let zs = zones::zones_px(&cfg.zones, mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
+            logln(&format!("pick ({x},{y}) huge_ratio={} radius={}",
+                cfg.canvas.huge_zone_ratio, cfg.canvas.huge_zone_center_radius));
+            for (i, z) in zs.iter().enumerate() {
+                let d = (((x as f64) - z.cx()).powi(2) + ((y as f64) - z.cy()).powi(2)).sqrt();
+                logln(&format!("  zone {} rect=({},{},{},{}) center=({:.0},{:.0}) d={:.0} area={}",
+                    i + 1, z.l, z.t, z.r, z.b, z.cx(), z.cy(), d, z.area()));
+            }
+            let idx = zones::pick_nearest(&zs, x, y, cfg.canvas.huge_zone_ratio, cfg.canvas.huge_zone_center_radius);
+            logln(&format!("=> picked zone {:?}", idx.map(|i| i + 1)));
+        }
+        return;
+    }
+
+    if args.iter().any(|a| a == "--gpu-probe") {
+        #[cfg(feature = "gpu")]
+        {
+            match gpu::probe() {
+                Some(info) => out!("[gpu] OK {info}"),
+                None => out!("[gpu] unavailable, fallback to cpu"),
+            }
+        }
+        #[cfg(not(feature = "gpu"))]
+        {
+            out!("[gpu] this binary was built without --features gpu");
+        }
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--selftest") {
+        let secs: u64 = args.get(pos + 1).and_then(|v| v.parse().ok()).unwrap_or(4);
+        let mons = zones::monitors();
+        out!("[selftest] monitors={}", mons.len());
+        let Some(mon) = mons.first().cloned() else {
+            out!("[selftest] no monitor");
+            return;
+        };
+        out!(
+            "[selftest] {} work=({},{},{},{}) dpi={} scale={:.2}",
+            mon.device, mon.work.l, mon.work.t, mon.work.r, mon.work.b, mon.dpi, mon.scale()
+        );
+        let zs = zones::zones_px(&cfg.zones, mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
+        for (i, z) in zs.iter().enumerate() {
+            out!("[selftest] zone {} = ({},{},{},{})", i + 1, z.l, z.t, z.r, z.b);
+        }
+        let Some(mut canvas) = Canvas::new(&cfg) else {
+            out!("[selftest] canvas create FAILED");
+            return;
+        };
+        out!("[selftest] font_loaded={} badge_show={}", canvas.font_loaded(), cfg.badge.show);
+        let t0 = std::time::Instant::now();
+        canvas.warm(mon.work, &zs, &cfg, mon.scale());
+        out!("[selftest] warm = {:?}", t0.elapsed());
+        let t1 = std::time::Instant::now();
+        canvas.show(mon.work, &zs, Some(zs.len().saturating_sub(1)), &cfg, mon.scale());
+        out!("[selftest] first show = {:?}", t1.elapsed());
+        let t2 = std::time::Instant::now();
+        canvas.show(mon.work, &zs, Some(0), &cfg, mon.scale());
+        out!("[selftest] hit switch = {:?}", t2.elapsed());
+        out!("[selftest] badge_draw_calls={}", canvas::badge_calls());
+        std::thread::sleep(std::time::Duration::from_secs(secs));
+        canvas.hide();
+        out!("[selftest] done (canvas hidden)");
+        return;
+    }
+
+    if args.iter().any(|a| a == "--check") {
+        let mons = zones::monitors();
+        out!("monitors: {}", mons.len());
+        for m in &mons {
+            out!(
+                "  {} work=({},{},{},{}) full=({},{},{},{}) dpi={} scale={:.2}",
+                m.device, m.work.l, m.work.t, m.work.r, m.work.b,
+                m.full.l, m.full.t, m.full.r, m.full.b, m.dpi, m.scale()
+            );
+            let zs = zones::zones_px(&cfg.zones, m.work, cfg.canvas.gap, cfg.canvas.overlap_px);
+            for (i, z) in zs.iter().enumerate() {
+                out!(
+                    "    zone {} {} rect=({},{},{},{}) {}x{}",
+                    i + 1,
+                    cfg.zones.get(i).map(|c| c.name.as_str()).unwrap_or(""),
+                    z.l, z.t, z.r, z.b, z.w(), z.h()
+                );
+            }
+        }
+        out!("trigger={} overlap={} gap={} renderer={}",
+            cfg.trigger.key, cfg.canvas.overlap_px, cfg.canvas.gap, cfg.renderer.backend);
+        return;
+    }
+
+    // 单实例：DSH 退出会带走它启动的进程树，计划任务每分钟尝试拉起；
+    // 已有实例在跑时这里直接退出，保证不会装两份钩子。
+    {
+        let name = win::wide("Local\\zonekit_single_instance");
+        let m = unsafe { win::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+        if m != 0 && unsafe { win::GetLastError() } == 183 {
+            out!("[zonekit] another instance is running, exit");
+            return;
+        }
+    }
+
+    let mut app_state = App {
+        trigger: cfg.trigger.trigger(),
+        cfg,
+        canvas: None,
+        monitors: Vec::new(),
+        work: None,
+        zones: Vec::new(),
+        self_pid: std::process::id(),
+        pressed: false,
+        dragging: false,
+        hwnd: 0,
+        rect0: None,
+        armed_at: None,
+        last_trigger_seen: None,
+        hit: None,
+        pause_until: None,
+        preview_until: None,
+        last_beat: Instant::now(),
+        reload_at: None,
+        session_probe: Instant::now(),
+        mon_probe: Instant::now(),
+        mon_sig: 0,
+        inactive_hits: 0,
+    };
+    app_state.refresh_layout();
+    app_state.mon_sig = monitors_sig(&app_state.monitors);
+    let _ = APP.set(Mutex::new(app_state));
+    if let Ok(mut a) = app().try_lock() {
+        a.warm();
+    }
+
+    // 钩子跑在独立线程：主线程 tick / 画布再忙也不会拖慢输入
+    std::thread::spawn(|| unsafe {
+        let hinst = win::GetModuleHandleW(std::ptr::null());
+        let m_hook = win::SetWindowsHookExW(win::WH_MOUSE_LL, Some(mouse_proc), hinst, 0);
+        let k_hook = win::SetWindowsHookExW(win::WH_KEYBOARD_LL, Some(keyboard_proc), hinst, 0);
+        logln(&format!("[zonekit] hooks mouse={m_hook} kbd={k_hook} (hook thread)"));
+        if m_hook == 0 || k_hook == 0 {
+            logln("[zonekit] hook install FAILED");
+        }
+        let mut msg = win::MSG {
+            hwnd: 0, message: 0, wParam: 0, lParam: 0, time: 0,
+            pt: win::POINT { x: 0, y: 0 }, lPrivate: 0,
+        };
+        while win::GetMessageW(&mut msg, 0, 0, 0) > 0 {
+            win::TranslateMessage(&msg);
+            win::DispatchMessageW(&msg);
+        }
+    });
+
+    unsafe {
+        let hinst = win::GetModuleHandleW(std::ptr::null());
+
+        let cls = win::wide(MSG_CLASS);
+        let wc = win::WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(msg_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: hinst,
+            hIcon: 0,
+            hCursor: 0,
+            hbrBackground: 0,
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: cls.as_ptr(),
+        };
+        win::RegisterClassW(&wc);
+        let title = win::wide("zonekit-msg");
+        // 必须是**顶层窗口**才能收到 WM_DISPLAYCHANGE 广播（message-only 窗口收不到）。
+        // 用 WS_POPUP + TOOLWINDOW 且从不 ShowWindow：不可见、不进任务栏，但能收广播。
+        let hwnd = win::CreateWindowExW(
+            win::WS_EX_TOOLWINDOW as win::DWORD,
+            cls.as_ptr(),
+            title.as_ptr(),
+            win::WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            hinst,
+            std::ptr::null_mut(),
+        );
+        if hwnd == 0 {
+            out!("[zonekit] message window failed");
+            return;
+        }
+        tray_add(hwnd);
+        logln(&format!("[zonekit] tray added, loop tick={TICK_MS}ms"));
+        out!("[zonekit] running");
+
+        let mut msg = win::MSG {
+            hwnd: 0,
+            message: 0,
+            wParam: 0,
+            lParam: 0,
+            time: 0,
+            pt: win::POINT { x: 0, y: 0 },
+            lPrivate: 0,
+        };
+        logln(&format!("[zonekit] msg size={} (expect 48)", std::mem::size_of::<win::MSG>()));
+        // 不用 SetTimer/WM_TIMER（message-only 窗口收不到），直接 Peek + 固定节拍
+        loop {
+            while win::PeekMessageW(&mut msg, 0, 0, 0, win::PM_REMOVE) != 0 {
+                if msg.message == win::WM_QUIT {
+                    logln("[zonekit] exit (WM_QUIT)");
+                    tray_remove(hwnd);
+                    return;
+                }
+                win::TranslateMessage(&msg);
+                win::DispatchMessageW(&msg);
+            }
+            if let Ok(mut a) = app().try_lock() {
+                a.tick();
+            }
+            // 等消息或 16ms：既省 CPU，又不会把输入攒起来
+            win::MsgWaitForMultipleObjectsEx(0, std::ptr::null(), TICK_MS, 0x04FF, 0);
+            let _ = &msg;
+        }
+    }
+}

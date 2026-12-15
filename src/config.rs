@@ -1,0 +1,345 @@
+//! 配置：TOML，全部可调（画布几何/颜色/边框/阴影/字体/徽章/触发键/快捷键）。
+
+use serde::Deserialize;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgba {
+    pub r: u8,
+    pub g: u8,
+    pub b: u8,
+    pub a: u8,
+}
+
+impl Rgba {
+    pub const fn new(r: u8, g: u8, b: u8, a: u8) -> Self {
+        Self { r, g, b, a }
+    }
+
+    /// 支持 `#RGB` / `#RRGGBB` / `#RRGGBBAA`，解析失败回落 fallback。
+    pub fn parse(text: &str, fallback: Rgba) -> Rgba {
+        let raw = text.trim().trim_start_matches('#');
+        let hex = |s: &str| u8::from_str_radix(s, 16).ok();
+        match raw.len() {
+            3 => {
+                let mut it = raw.chars();
+                let (a, b, c) = (it.next(), it.next(), it.next());
+                if let (Some(a), Some(b), Some(c)) = (a, b, c) {
+                    let d = |ch: char| {
+                        let mut buf = [0u8; 4];
+                        let s = ch.encode_utf8(&mut buf);
+                        hex(&format!("{s}{s}")).unwrap_or(0)
+                    };
+                    return Rgba::new(d(a), d(b), d(c), 255);
+                }
+                fallback
+            }
+            6 => match (hex(&raw[0..2]), hex(&raw[2..4]), hex(&raw[4..6])) {
+                (Some(r), Some(g), Some(b)) => Rgba::new(r, g, b, 255),
+                _ => fallback,
+            },
+            8 => match (
+                hex(&raw[0..2]),
+                hex(&raw[2..4]),
+                hex(&raw[4..6]),
+                hex(&raw[6..8]),
+            ) {
+                (Some(r), Some(g), Some(b), Some(a)) => Rgba::new(r, g, b, a),
+                _ => fallback,
+            },
+            _ => fallback,
+        }
+    }
+
+    #[inline]
+    pub fn color(self) -> tiny_skia::Color {
+        tiny_skia::Color::from_rgba8(self.r, self.g, self.b, self.a)
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct CanvasCfg {
+    /// 分区之间留缝（像素）
+    pub gap: f64,
+    /// 相邻分区向外扩这么多像素（1 = 相邻窗口重叠 1px，视觉上无缝）
+    pub overlap_px: f64,
+    /// 未命中填充不透明度 0..1
+    pub opacity: f64,
+    /// 命中填充不透明度 0..1
+    pub active_opacity: f64,
+    /// 未命中填充色
+    pub fill_color: String,
+    /// 命中填充色
+    pub active_fill_color: String,
+    /// 面积占比超过它就算「兜底分区」（full 这类）
+    pub huge_zone_ratio: f64,
+    /// 兜底分区只在鼠标进入「中心半径 × 屏幕短边」内才被选中
+    pub huge_zone_center_radius: f64,
+    /// 圆角（0 = 直角）
+    pub radius: f64,
+    pub border_width: f64,
+    pub border_color: String,
+    pub active_border_width: f64,
+    pub active_border_color: String,
+    pub shadow: ShadowCfg,
+}
+
+impl Default for CanvasCfg {
+    fn default() -> Self {
+        Self {
+            gap: 0.0,
+            overlap_px: 1.0,
+            opacity: 0.08,
+            active_opacity: 0.14,
+            fill_color: "#3B82F6".into(),
+            active_fill_color: "#22C55E".into(),
+            huge_zone_ratio: 0.9,
+            huge_zone_center_radius: 0.52,
+            radius: 0.0,
+            border_width: 1.0,
+            border_color: "#FFFFFFB4".into(),
+            active_border_width: 2.0,
+            active_border_color: "#22C55E".into(),
+            shadow: ShadowCfg::default(),
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct ShadowCfg {
+    pub enabled: bool,
+    pub color: String,
+    pub blur: f64,
+    pub offset_x: f64,
+    pub offset_y: f64,
+}
+
+impl Default for ShadowCfg {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            color: "#00000066".into(),
+            blur: 8.0,
+            offset_x: 0.0,
+            offset_y: 2.0,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct BadgeCfg {
+    /// 徽章直径（像素），按显示器缩放系数自动放大
+    pub size: f64,
+    pub font_path: String,
+    pub font_size: f64,
+    pub active_font_size: f64,
+    pub background: String,
+    pub active_background: String,
+    pub text_color: String,
+    pub show: bool,
+}
+
+impl Default for BadgeCfg {
+    fn default() -> Self {
+        Self {
+            size: 60.0,
+            font_path: "C:/Windows/Fonts/JetBrainsMono-Bold.ttf".into(),
+            font_size: 36.0,
+            active_font_size: 38.0,
+            background: "#3B82F6".into(),
+            active_background: "#22C55E".into(),
+            text_color: "#FFFFFF".into(),
+            show: true,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct TriggerCfg {
+    /// alt | ctrl | shift | right_click | none
+    pub key: String,
+    /// 同时接受按住鼠标右键（与 key 是"或"）
+    pub right_click_too: bool,
+}
+
+impl Default for TriggerCfg {
+    fn default() -> Self {
+        Self {
+            key: "alt".into(),
+            right_click_too: true,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Trigger {
+    Alt,
+    Ctrl,
+    Shift,
+    RightClick,
+    None,
+}
+
+impl TriggerCfg {
+    pub fn trigger(&self) -> Trigger {
+        match self.key.to_ascii_lowercase().as_str() {
+            "alt" => Trigger::Alt,
+            "ctrl" | "control" => Trigger::Ctrl,
+            "shift" => Trigger::Shift,
+            "right_click" | "right" | "rbutton" | "mouse_right" => Trigger::RightClick,
+            _ => Trigger::None,
+        }
+    }
+
+    pub fn vk(&self) -> Option<u32> {
+        match self.trigger() {
+            Trigger::Alt => Some(0x12),
+            Trigger::Ctrl => Some(0x11),
+            Trigger::Shift => Some(0x10),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct HotkeyCfg {
+    pub enabled: bool,
+    /// Win+左右 在 zone 间横向循环
+    pub horizontal: bool,
+    /// Win+上下 在 zone 间纵向循环；关掉则让系统处理（最大化/还原）
+    pub vertical: bool,
+}
+
+impl Default for HotkeyCfg {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            horizontal: true,
+            vertical: false,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct BehaviorCfg {
+    /// 拖动多少像素才算开始拖
+    pub drag_threshold: i32,
+    /// 命中变化后合并刷新的最小间隔（毫秒）
+    pub redraw_debounce_ms: u64,
+    /// 排除的进程名（小写，带 .exe）
+    pub exclude_procs: Vec<String>,
+    /// 目标窗口全屏时整段不接管
+    pub disable_when_fullscreen: bool,
+    /// 目标窗口最大化时不接管（拖动最大化窗口是还原语义）
+    pub disable_when_maximized: bool,
+    /// 是否把 WS_EX_TOOLWINDOW 的窗口也排除（企业微信等自定义主窗可能被误杀，默认 false）
+    pub exclude_tool_windows: bool,
+}
+
+impl Default for BehaviorCfg {
+    fn default() -> Self {
+        Self {
+            drag_threshold: 3,
+            redraw_debounce_ms: 60,
+            exclude_procs: vec![
+                "mstsc.exe".into(),
+                "vmware.exe".into(),
+                "cs2.exe".into(),
+                "dota2.exe".into(),
+            ],
+            disable_when_fullscreen: true,
+            disable_when_maximized: false,
+            exclude_tool_windows: false,
+        }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug)]
+pub struct ZoneCfg {
+    #[serde(default)]
+    pub name: String,
+    /// 全部为相对比例 0..1（按显示器工作区换算）
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+#[derive(Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct RendererCfg {
+    /// cpu = tiny-skia（默认，已验证 <4ms 切换）；gpu = Direct2D/wgpu（需 --features gpu 编译）
+    pub backend: String,
+}
+
+impl Default for RendererCfg {
+    fn default() -> Self {
+        Self { backend: "cpu".into() }
+    }
+}
+
+#[derive(Deserialize, Clone, Debug, Default)]
+#[serde(default)]
+pub struct Config {
+    pub canvas: CanvasCfg,
+    pub badge: BadgeCfg,
+    pub trigger: TriggerCfg,
+    pub hotkeys: HotkeyCfg,
+    pub behavior: BehaviorCfg,
+    pub renderer: RendererCfg,
+    pub zones: Vec<ZoneCfg>,
+}
+
+impl Config {
+    pub fn load(path: &std::path::Path) -> Self {
+        let mut cfg = match std::fs::read_to_string(path) {
+            Ok(text) => toml::from_str::<Config>(&text).unwrap_or_else(|err| {
+                eprintln!("[zonekit] config parse error: {err}; using defaults");
+                Config::default()
+            }),
+            Err(_) => Config::default(),
+        };
+        if cfg.zones.is_empty() {
+            cfg.zones = default_zones();
+        }
+        sanitize(&mut cfg);
+        cfg
+    }
+}
+
+fn default_zones() -> Vec<ZoneCfg> {
+    vec![
+        ZoneCfg { name: "left".into(), x: 0.0, y: 0.0, w: 0.5, h: 1.0 },
+        ZoneCfg { name: "right".into(), x: 0.5, y: 0.0, w: 0.5, h: 1.0 },
+        ZoneCfg { name: "left-1/3".into(), x: 0.0, y: 0.0, w: 1.0 / 3.0, h: 1.0 },
+        ZoneCfg { name: "right-2/3".into(), x: 1.0 / 3.0, y: 0.0, w: 2.0 / 3.0, h: 1.0 },
+    ]
+}
+
+fn sanitize(cfg: &mut Config) {
+    let clamp01 = |v: f64| v.clamp(0.0, 1.0);
+    for z in &mut cfg.zones {
+        z.x = clamp01(z.x);
+        z.y = clamp01(z.y);
+        z.w = clamp01(z.w).max(0.02);
+        z.h = clamp01(z.h).max(0.02);
+        if z.x + z.w > 1.0 {
+            z.w = 1.0 - z.x;
+        }
+        if z.y + z.h > 1.0 {
+            z.h = 1.0 - z.y;
+        }
+    }
+    cfg.canvas.opacity = cfg.canvas.opacity.clamp(0.0, 1.0);
+    cfg.canvas.active_opacity = cfg.canvas.active_opacity.clamp(0.0, 1.0);
+    cfg.badge.size = cfg.badge.size.clamp(16.0, 200.0);
+    cfg.badge.font_size = cfg.badge.font_size.clamp(6.0, 80.0);
+    cfg.badge.active_font_size = cfg.badge.active_font_size.clamp(6.0, 90.0);
+    cfg.behavior.redraw_debounce_ms = cfg.behavior.redraw_debounce_ms.min(500);
+    cfg.behavior.drag_threshold = cfg.behavior.drag_threshold.clamp(1, 64);
+}

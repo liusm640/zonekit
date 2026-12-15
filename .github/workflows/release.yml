@@ -1,0 +1,39 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build (MSVC)
+        run: cargo build --release
+      - name: Install Inno Setup
+        run: choco install innosetup -y
+      - name: Build installer
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" packaging\zonekit.iss'
+      - name: Assemble portable zip
+        shell: pwsh
+        run: |
+          $v = "${{ github.ref_name }}".TrimStart('v')
+          if (-not $v) { $v = "0.1.0" }
+          $stage = "dist\ZoneKit-$v-win-x64"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item target\release\zonekit.exe $stage
+          Copy-Item config.toml, zonekit.ico, README.md, LICENSE $stage
+          Copy-Item packaging\install.ps1, packaging\uninstall.ps1 $stage
+          Compress-Archive -Path "$stage\*" -DestinationPath "dist\ZoneKit-$v-win-x64-portable.zip" -Force
+      - name: Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/ZoneKit-Setup-*.exe
+            dist/ZoneKit-*-portable.zip

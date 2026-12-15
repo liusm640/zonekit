@@ -1,0 +1,112 @@
+# zonekit 配置 —— 全部可改，改完重启程序生效
+# 坐标全部是 **相对比例 0..1**，按当前显示器工作区换算，任何分辨率/DPI 都成立。
+
+# ────────────────────────── 画布 ──────────────────────────
+[canvas]
+gap = 0.0                 # 分区之间留缝（像素）
+overlap_px = 1.0          # 相邻分区向外扩 1px：窗口贴上去两边没有缝
+opacity = 0.08            # 未命中填充不透明度
+active_opacity = 0.14     # 命中填充不透明度
+fill_color = "#3B82F6"    # 未命中填充色
+active_fill_color = "#22C55E"  # 命中填充色
+huge_zone_ratio = 0.9      # 面积占比 >= 它算「兜底分区」（full 这类）
+huge_zone_center_radius = 0.52  # 兜底分区只在「屏幕中心 ± 这个比例×短边」内被选中
+radius = 0.0              # 圆角，0 = 直角
+border_width = 1.0        # 未命中边框宽
+border_color = "#FFFFFFB4"     # 未命中边框色（含 alpha）
+active_border_width = 2.0 # 命中边框宽
+active_border_color = "#22C55E"
+
+[canvas.shadow]           # 阴影（多层外扩模拟柔和）
+enabled = false
+color = "#00000066"
+blur = 8.0
+offset_x = 0.0
+offset_y = 2.0
+
+# ────────────────────────── 编号徽章 ──────────────────────────
+[badge]
+show = true
+size = 60.0               # 直径（像素，会按显示器 DPI 缩放）
+font_path = "C:/Windows/Fonts/JetBrainsMono-Bold.ttf"
+font_size = 36.0
+active_font_size = 38.0
+background = "#3B82F6"    # 未命中底色
+active_background = "#22C55E"  # 命中底色
+text_color = "#FFFFFF"
+
+# ────────────────────────── 触发 / 行为 ──────────────────────────
+[trigger]
+# alt | ctrl | shift | right_click | none
+key = "shift"
+# 同时接受"按住鼠标右键拖动"作为触发（和 key 是"或"的关系，避免 Alt 被输入法/远程吃掉时无响应）
+right_click_too = true
+
+[hotkeys]
+enabled = true
+horizontal = true         # Win+左/右：在 zone 间横向切换
+vertical = false          # Win+上/下：交给系统（最大化/还原）；true 则纵向切换
+
+[behavior]
+drag_threshold = 3          # 拖动超过多少像素才算开始拖
+redraw_debounce_ms = 60     # 命中变化合并刷新的最小间隔
+disable_when_fullscreen = true   # 目标窗口全屏时整段不接管
+disable_when_maximized = false   # 目标窗口最大化时是否不接管（最大化窗口拖动=还原，建议 false）
+exclude_tool_windows = false     # 是否排除 WS_EX_TOOLWINDOW 窗口（企业微信这类自绘主窗会被误杀，建议 false）
+exclude_procs = ["mstsc.exe", "vmware.exe", "cs2.exe", "dota2.exe"]
+
+[renderer]
+# cpu（默认，已验证 2µs 切换）| gpu（当前版本仅探测，渲染仍走 cpu）
+backend = "cpu"
+
+# ────────────────────────── 自由画布：分区 ──────────────────────────
+# 每一项都是 x/y/w/h 的比例；可以任意重叠，命中按「鼠标到 zone 中心最近」判断。
+
+[[zones]]
+name = "left-half"
+x = 0.0
+y = 0.0
+w = 0.5
+h = 1.0
+
+[[zones]]
+name = "right-half"
+x = 0.5
+y = 0.0
+w = 0.5
+h = 1.0
+
+[[zones]]
+name = "left-third"
+x = 0.0
+y = 0.0
+w = 0.4
+h = 1.0
+
+[[zones]]
+name = "right-two-thirds"
+x = 0.4
+y = 0.0
+w = 0.6
+h = 1.0
+
+[[zones]]
+name = "two-thirds-left"
+x = 0.0
+y = 0.0
+w = 0.6
+h = 1.0
+
+[[zones]]
+name = "one-third-right"
+x = 0.6
+y = 0.0
+w = 0.4
+h = 1.0
+
+[[zones]]
+name = "full"
+x = 0.0
+y = 0.0
+w = 1.0
+h = 1.0
