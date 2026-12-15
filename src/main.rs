@@ -970,68 +970,13 @@ fn watchdog_loop() {
             running = unsafe { win::GetLastError() } == 183;
             unsafe { win::CloseHandle(probe) };
         }
-        let marker = config_path().with_file_name("zonekit.takeover");
-        if !running || marker.exists() {
+        if !running {
             match Command::new(&exe).spawn() {
-                Ok(mut child) => {
-                    logln(&format!(
-                        "[watchdog] started zonekit pid={} takeover={}",
-                        child.id(),
-                        marker.exists()
-                    ));
-                    // 等子进程退出再继续（接管时子进程会结束旧实例并常驻，wait 阻塞在这里是期望行为）
-                    let _ = child.wait();
-                }
+                Ok(child) => logln(&format!("[watchdog] started zonekit pid={}", child.id())),
                 Err(e) => logln(&format!("[watchdog] spawn failed: {e}")),
             }
         }
         std::thread::sleep(Duration::from_secs(2));
-    }
-}
-
-/// 结束其它 zonekit.exe 进程（只用于升级接管；调用方应为更高权限实例）
-fn kill_other_instances() {
-    let self_pid = std::process::id();
-    unsafe {
-        let snap = win::CreateToolhelp32Snapshot(win::TH32CS_SNAPPROCESS, 0);
-        if snap == 0 || snap == -1isize {
-            return;
-        }
-        let mut pe: win::PROCESSENTRY32W = std::mem::zeroed();
-        pe.dwSize = std::mem::size_of::<win::PROCESSENTRY32W>() as u32;
-        // 先找自己的父进程（watchdog），不能把它也杀掉
-        let mut parent_pid = 0u32;
-        let mut ok = win::Process32FirstW(snap, &mut pe) != 0;
-        while ok {
-            if pe.th32ProcessID == self_pid {
-                parent_pid = pe.th32ParentProcessID;
-                break;
-            }
-            ok = win::Process32NextW(snap, &mut pe) != 0;
-        }
-        ok = win::Process32FirstW(snap, &mut pe) != 0;
-        while ok {
-            let name: String = {
-                let end = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
-                String::from_utf16_lossy(&pe.szExeFile[..end])
-            };
-            if name.eq_ignore_ascii_case("zonekit.exe")
-                && pe.th32ProcessID != self_pid
-                && pe.th32ProcessID != parent_pid
-            {
-                let h = win::OpenProcess(0x0001 /* PROCESS_TERMINATE */, 0, pe.th32ProcessID);
-                if h != 0 {
-                    let r = win::TerminateProcess(h, 0);
-                    win::CloseHandle(h);
-                    logln(&format!(
-                        "[zonekit] terminate old pid={} ok={}",
-                        pe.th32ProcessID, r
-                    ));
-                }
-            }
-            ok = win::Process32NextW(snap, &mut pe) != 0;
-        }
-        win::CloseHandle(snap);
     }
 }
 
@@ -1185,45 +1130,12 @@ fn main() {
 
     // 单实例：DSH 退出会带走它启动的进程树，计划任务每分钟尝试拉起；
     // 已有实例在跑时这里直接退出，保证不会装两份钩子。
-    // 单实例：已有实例在跑时默认退出；同目录存在 zonekit.takeover 标记（升级替换）时，
-    // 结束旧实例、释放互斥量后接管。注意：busy 时 CreateMutexW 返回的是「打开已有对象」的句柄，
-    // 必须先 CloseHandle 再重试，否则对象一直被我们自己的句柄撑着，永远显示 busy。
     {
         let name = win::wide("Local\\zonekit_single_instance");
         let m = unsafe { win::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-        let busy = m != 0 && unsafe { win::GetLastError() } == 183;
-        if m == 0 {
-            out!("[zonekit] CreateMutexW failed");
-        }
-        if busy {
-            unsafe { win::CloseHandle(m) };
-            let marker = config_path().with_file_name("zonekit.takeover");
-            if !marker.exists() {
-                out!("[zonekit] another instance is running, exit");
-                return;
-            }
-            out!("[zonekit] takeover marker found -> terminating old instance(s)");
-            kill_other_instances();
-            let mut taken = false;
-            for _ in 0..50 {
-                let probe = unsafe { win::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-                let still = probe != 0 && unsafe { win::GetLastError() } == 183;
-                if probe != 0 && !still {
-                    // 成功持有：故意不关闭句柄，让互斥对象随本进程存活
-                    taken = true;
-                    break;
-                }
-                if probe != 0 {
-                    unsafe { win::CloseHandle(probe) };
-                }
-                std::thread::sleep(Duration::from_millis(100));
-            }
-            let _ = std::fs::remove_file(&marker);
-            if !taken {
-                out!("[zonekit] takeover failed: old instance still running");
-                return;
-            }
-            out!("[zonekit] takeover ok");
+        if m != 0 && unsafe { win::GetLastError() } == 183 {
+            out!("[zonekit] another instance is running, exit");
+            return;
         }
     }
 
