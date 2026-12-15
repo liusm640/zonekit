@@ -552,3 +552,18 @@ extern "system" {
 extern "system" {
     pub fn CreateMutexW(attrs: *const core::ffi::c_void, initial: i32, name: *const WCHAR) -> isize;
 }
+
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn CreateFileW(
+        name: *const WCHAR,
+        access: DWORD,
+        share: DWORD,
+        sec: *const core::ffi::c_void,
+        disp: DWORD,
+        flags: DWORD,
+        templ: isize,
+    ) -> isize;
+    pub fn GetCurrentThreadId() -> DWORD;
+}

@@ -2,13 +2,15 @@
 
 Rust 写的 Windows 窗口分区工具：自由比例画布、按住修饰键拖动吸附、Win+方向键切换分区，配置全部可调。
 
+English: [README.en.md](README.en.md)
+
 ## 安装
 
 ### 方式一：安装器（推荐）
-下载 Releases 里的 `ZoneKit-Setup-0.1.0.exe`，双击安装（每用户安装，无需管理员；注册登录自启任务）。
+下载 Releases 里的 `ZoneKit-Setup-0.2.0.exe`，双击安装（每用户安装，无需管理员；注册登录自启任务）。
 
 ### 方式二：便携包（zip）
-1. 解压 `ZoneKit-0.1.0-win-x64-portable.zip`
+1. 解压 `ZoneKit-0.2.0-win-x64-portable.zip`
 2. 在**管理员 PowerShell** 里运行：
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -28,6 +30,8 @@ Rust 写的 Windows 窗口分区工具：自由比例画布、按住修饰键拖
 | 托盘图标（通知区 `^` 里）右键 | 打开配置 / 重载配置 / 预览画布 / 退出 |
 
 配置：`%LOCALAPPDATA%\zonekit\config.toml`（`[[zones]]` 用 0..1 比例，换分辨率自动适配；触发键在 `[trigger] key`，默认配置是 `shift`，可改 `alt`/`ctrl`/`right_click`）。
+每显示器独立布局：可选 `[monitor_layouts]`，键为设备名（`"DISPLAY1"` / `"\\.\DISPLAY1"`）或 `"default"`，值为 `[[zones]]` 同款内联表数组。
+日志超过 2 MiB 自动轮转为 `zonekit.log.1`；崩溃会在同目录生成 `crash-<ts>.dmp`（minidump）。
 日志：`%LOCALAPPDATA%\zonekit\zonekit.log`。
 
 ## 开发

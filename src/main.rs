@@ -65,6 +65,7 @@ struct App {
     canvas: Option<Canvas>,
     monitors: Vec<Monitor>,
     work: Option<Rect>,
+    cur_dev: Option<String>,
     zones: Vec<Rect>,
     self_pid: u32,
     pressed: bool,
@@ -116,6 +117,69 @@ extern "system" {
     ) -> isize;
 }
 
+#[repr(C)]
+struct MiniDumpExceptionInfo {
+    thread_id: u32,
+    exception_pointers: *mut ExceptionPointers,
+    client_pointers: i32,
+}
+
+/// 崩溃时写 minidump 到 %LOCALAPPDATA%\zonekit\crash-<unix_ts>.dmp（dbghelp 动态加载）
+fn write_crash_dump(p: *mut ExceptionPointers) {
+    type Fn = unsafe extern "system" fn(
+        isize,
+        u32,
+        isize,
+        u32,
+        *mut MiniDumpExceptionInfo,
+        *mut core::ffi::c_void,
+        *mut core::ffi::c_void,
+    ) -> i32;
+    use std::sync::OnceLock;
+    static FN: OnceLock<usize> = OnceLock::new();
+    let addr = *FN.get_or_init(|| win::proc_addr("dbghelp.dll", "MiniDumpWriteDump") as usize);
+    if addr == 0 {
+        logln("[fatal] dbghelp unavailable, no minidump");
+        return;
+    }
+    let f: Fn = unsafe { std::mem::transmute(addr) };
+    let dir = std::env::var("LOCALAPPDATA")
+        .map(|d| std::path::Path::new(&d).join("zonekit"))
+        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+    let _ = std::fs::create_dir_all(&dir);
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let path = dir.join(format!("crash-{ts}.dmp"));
+    let wpath = win::wide(&path.to_string_lossy());
+    let hfile = unsafe {
+        win::CreateFileW(wpath.as_ptr(), 0x4000_0000, 0, std::ptr::null(), 2, 0x80, 0)
+    };
+    if hfile == 0 || hfile == -1isize {
+        logln("[fatal] could not create minidump file");
+        return;
+    }
+    let mut info = MiniDumpExceptionInfo {
+        thread_id: unsafe { win::GetCurrentThreadId() },
+        exception_pointers: p,
+        client_pointers: 0,
+    };
+    let ok = unsafe {
+        f(
+            -1isize,
+            std::process::id(),
+            hfile,
+            0,
+            &mut info,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    unsafe { win::CloseHandle(hfile); }
+    logln(&format!("[fatal] minidump {} ok={}", path.display(), ok));
+}
+
 unsafe extern "system" fn crash_filter(p: *mut ExceptionPointers) -> i32 {
     if !p.is_null() && !(*p).record.is_null() {
         let rec = (*p).record;
@@ -126,6 +190,7 @@ unsafe extern "system" fn crash_filter(p: *mut ExceptionPointers) -> i32 {
     } else {
         logln("[fatal] unhandled exception (no record)");
     }
+    write_crash_dump(p);
     1 // EXCEPTION_EXECUTE_HANDLER
 }
 
@@ -165,6 +230,28 @@ impl App {
         }
     }
 
+    /// 让当前布局跟随某台显示器（work 或设备变了才重算 zones，并同步给键盘钩子）
+    fn apply_monitor(&mut self, m: &Monitor) {
+        if self.work == Some(m.work)
+            && self.cur_dev.as_deref() == Some(m.device.as_str())
+            && !self.zones.is_empty()
+        {
+            return;
+        }
+        self.work = Some(m.work);
+        self.cur_dev = Some(m.device.clone());
+        self.zones = zones::zones_px(
+            self.cfg.zones_for(&m.device),
+            m.work,
+            self.cfg.canvas.gap,
+            self.cfg.canvas.overlap_px,
+        );
+        if let Ok(mut hk) = hotkey_ctx().lock() {
+            hk.zones = self.zones.clone();
+            hk.work = m.work;
+        }
+    }
+
     fn refresh_layout(&mut self) {
         self.monitors = zones::monitors();
         if self.monitors.is_empty() {
@@ -175,17 +262,13 @@ impl App {
             .or_else(|| self.monitors.first())
             .cloned();
         if let Some(m) = mon {
-            self.work = Some(m.work);
-            self.zones = zones::zones_px(&self.cfg.zones, m.work, self.cfg.canvas.gap, self.cfg.canvas.overlap_px);
-            let cfg_scale = m.scale();
-            let mut hk = hotkey_ctx().lock().unwrap();
-            hk.zones = self.zones.clone();
-            hk.work = m.work;
-            hk.enabled = self.cfg.hotkeys.enabled;
-            hk.horizontal = self.cfg.hotkeys.horizontal;
-            hk.vertical = self.cfg.hotkeys.vertical;
-            drop(hk);
-            let _ = cfg_scale;
+            self.cur_dev = None; // 配置可能刚被重载，强制重算
+            self.apply_monitor(&m);
+            if let Ok(mut hk) = hotkey_ctx().lock() {
+                hk.enabled = self.cfg.hotkeys.enabled;
+                hk.horizontal = self.cfg.hotkeys.horizontal;
+                hk.vertical = self.cfg.hotkeys.vertical;
+            }
             if let Some(c) = self.canvas.as_mut() {
                 c.invalidate();
             }
@@ -410,15 +493,7 @@ impl App {
         // 鼠标所在显示器 → zones（按 work 缓存，避免每帧重算）
         let mon = zones::monitor_at(&self.monitors, x, y).cloned();
         let Some(mon) = mon else { return };
-        if self.work != Some(mon.work) || self.zones.is_empty() {
-            self.zones = zones::zones_px(
-                &self.cfg.zones,
-                mon.work,
-                self.cfg.canvas.gap,
-                self.cfg.canvas.overlap_px,
-            );
-            self.work = Some(mon.work);
-        }
+        self.apply_monitor(&mon);
         let zs = self.zones.clone();
         let hit = zones::pick_nearest(&zs, x, y, self.cfg.canvas.huge_zone_ratio, self.cfg.canvas.huge_zone_center_radius);
         self.hit = hit;
@@ -449,11 +524,8 @@ impl App {
         if was_drag && armed && self.hwnd != 0 {
             let mon = zones::monitor_at(&self.monitors, x, y).cloned();
             if let Some(mon) = mon {
-                let zs = if self.work == Some(mon.work) && !self.zones.is_empty() {
-                    self.zones.clone()
-                } else {
-                    zones::zones_px(&self.cfg.zones, mon.work, self.cfg.canvas.gap, self.cfg.canvas.overlap_px)
-                };
+                self.apply_monitor(&mon);
+                let zs = self.zones.clone();
                 if let Some(idx) = zones::pick_nearest(&zs, x, y, self.cfg.canvas.huge_zone_ratio, self.cfg.canvas.huge_zone_center_radius) {
                     logln(&format!("[drag] up ({x},{y}) -> zone {} (zones={})", idx + 1, zs.len()));
                     let ok = snap::snap_to(self.hwnd, zs[idx]);
@@ -618,6 +690,7 @@ unsafe fn show_menu(hwnd: win::HWND) {
         ("打开配置 config.toml", 1usize),
         ("重载配置", 2),
         ("预览画布（3 秒）", 3),
+        ("检查更新（打开 Releases）", 5),
         ("退出 zonekit", 4),
     ] {
         let w = win::wide(text);
@@ -649,6 +722,7 @@ unsafe fn show_menu(hwnd: win::HWND) {
             }
         }
         4 => win::PostQuitMessage(0),
+        5 => open_url("https://github.com/liusm640/zonekit/releases/latest"),
         _ => {}
     }
 }
@@ -684,10 +758,8 @@ unsafe extern "system" fn msg_proc(hwnd: win::HWND, msg: win::UINT, wp: win::WPA
         win::WM_COMMAND => {
             let id = (wp & 0xFFFF) as u32;
             unsafe {
-                if id >= 1 && id <= 4 {
+                if id >= 1 && id <= 5 {
                     // 复用菜单分支
-                    let menu = win::CreatePopupMenu();
-                    let _ = menu;
                     match id {
                         1 => open_config(),
                         2 => {
@@ -701,6 +773,7 @@ unsafe extern "system" fn msg_proc(hwnd: win::HWND, msg: win::UINT, wp: win::WPA
                             }
                         }
                         4 => win::PostQuitMessage(0),
+                        5 => open_url("https://github.com/liusm640/zonekit/releases/latest"),
                         _ => {}
                     }
                 }
@@ -727,6 +800,12 @@ fn logln(msg: &str) {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
+        // 日志轮转：超过 2 MiB 就把旧日志归档成 zonekit.log.1
+        if let Ok(meta) = std::fs::metadata(&path) {
+            if meta.len() > 2 * 1024 * 1024 {
+                let _ = std::fs::rename(&path, path.with_extension("log.1"));
+            }
+        }
         Mutex::new(
             std::fs::OpenOptions::new()
                 .create(true)
@@ -747,6 +826,22 @@ macro_rules! out {
 }
 
 const DEFAULT_CONFIG_TOML: &str = include_str!("../config.toml");
+
+fn open_url(url: &str) {
+    unsafe {
+        let u = win::wide(url);
+        let op = win::wide("open");
+        win::ShellExecuteW(
+            0,
+            op.as_ptr(),
+            u.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            win::SW_SHOWNORMAL,
+        );
+    }
+    logln(&format!("[app] open url {url}"));
+}
 
 /// 用记事本打开配置（不依赖 .toml 文件关联）
 fn open_config() {
@@ -913,7 +1008,7 @@ fn main() {
         let y: i32 = args.get(pos + 2).and_then(|v| v.parse().ok()).unwrap_or(0);
         let mons = zones::monitors();
         if let Some(mon) = mons.first() {
-            let zs = zones::zones_px(&cfg.zones, mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
+            let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
             logln(&format!("pick ({x},{y}) huge_ratio={} radius={}",
                 cfg.canvas.huge_zone_ratio, cfg.canvas.huge_zone_center_radius));
             for (i, z) in zs.iter().enumerate() {
@@ -953,7 +1048,7 @@ fn main() {
             "[selftest] {} work=({},{},{},{}) dpi={} scale={:.2}",
             mon.device, mon.work.l, mon.work.t, mon.work.r, mon.work.b, mon.dpi, mon.scale()
         );
-        let zs = zones::zones_px(&cfg.zones, mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
+        let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
         for (i, z) in zs.iter().enumerate() {
             out!("[selftest] zone {} = ({},{},{},{})", i + 1, z.l, z.t, z.r, z.b);
         }
@@ -987,12 +1082,13 @@ fn main() {
                 m.device, m.work.l, m.work.t, m.work.r, m.work.b,
                 m.full.l, m.full.t, m.full.r, m.full.b, m.dpi, m.scale()
             );
-            let zs = zones::zones_px(&cfg.zones, m.work, cfg.canvas.gap, cfg.canvas.overlap_px);
+            let layout = cfg.zones_for(&m.device);
+            let zs = zones::zones_px(layout, m.work, cfg.canvas.gap, cfg.canvas.overlap_px);
             for (i, z) in zs.iter().enumerate() {
                 out!(
                     "    zone {} {} rect=({},{},{},{}) {}x{}",
                     i + 1,
-                    cfg.zones.get(i).map(|c| c.name.as_str()).unwrap_or(""),
+                    layout.get(i).map(|c| c.name.as_str()).unwrap_or(""),
                     z.l, z.t, z.r, z.b, z.w(), z.h()
                 );
             }
@@ -1019,6 +1115,7 @@ fn main() {
         canvas: None,
         monitors: Vec::new(),
         work: None,
+        cur_dev: None,
         zones: Vec::new(),
         self_pid: std::process::id(),
         pressed: false,

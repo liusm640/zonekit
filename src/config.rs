@@ -1,6 +1,7 @@
 //! 配置：TOML，全部可调（画布几何/颜色/边框/阴影/字体/徽章/触发键/快捷键）。
 
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rgba {
@@ -293,9 +294,26 @@ pub struct Config {
     pub behavior: BehaviorCfg,
     pub renderer: RendererCfg,
     pub zones: Vec<ZoneCfg>,
+    /// 每显示器独立布局：键 = 设备名（"DISPLAY1" / 完整 "\\.\DISPLAY1"）或 "default"
+    pub monitor_layouts: BTreeMap<String, Vec<ZoneCfg>>,
 }
 
 impl Config {
+    /// 解析某台显示器应使用的分区布局：精确设备名 → 设备名后缀 → "default" → 全局 zones
+    pub fn zones_for(&self, device: &str) -> &[ZoneCfg] {
+        if let Some(v) = self.monitor_layouts.get(device) {
+            return v;
+        }
+        let suffix = device.rsplit('\\').next().unwrap_or(device);
+        if let Some(v) = self.monitor_layouts.get(suffix) {
+            return v;
+        }
+        if let Some(v) = self.monitor_layouts.get("default") {
+            return v;
+        }
+        &self.zones
+    }
+
     pub fn load(path: &std::path::Path) -> Self {
         let mut cfg = match std::fs::read_to_string(path) {
             Ok(text) => toml::from_str::<Config>(&text).unwrap_or_else(|err| {
@@ -321,9 +339,9 @@ fn default_zones() -> Vec<ZoneCfg> {
     ]
 }
 
-fn sanitize(cfg: &mut Config) {
+fn clamp_zones(list: &mut [ZoneCfg]) {
     let clamp01 = |v: f64| v.clamp(0.0, 1.0);
-    for z in &mut cfg.zones {
+    for z in list {
         z.x = clamp01(z.x);
         z.y = clamp01(z.y);
         z.w = clamp01(z.w).max(0.02);
@@ -335,6 +353,13 @@ fn sanitize(cfg: &mut Config) {
             z.h = 1.0 - z.y;
         }
     }
+}
+
+fn sanitize(cfg: &mut Config) {
+    clamp_zones(&mut cfg.zones);
+    for list in cfg.monitor_layouts.values_mut() {
+        clamp_zones(list);
+    }
     cfg.canvas.opacity = cfg.canvas.opacity.clamp(0.0, 1.0);
     cfg.canvas.active_opacity = cfg.canvas.active_opacity.clamp(0.0, 1.0);
     cfg.badge.size = cfg.badge.size.clamp(16.0, 200.0);
@@ -342,4 +367,62 @@ fn sanitize(cfg: &mut Config) {
     cfg.badge.active_font_size = cfg.badge.active_font_size.clamp(6.0, 90.0);
     cfg.behavior.redraw_debounce_ms = cfg.behavior.redraw_debounce_ms.min(500);
     cfg.behavior.drag_threshold = cfg.behavior.drag_threshold.clamp(1, 64);
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitor_layouts_lookup() {
+        let mut cfg = Config::default();
+        cfg.zones = vec![ZoneCfg { name: "a".into(), x: 0.0, y: 0.0, w: 0.5, h: 1.0 }];
+        cfg.monitor_layouts.insert(
+            "DISPLAY1".into(),
+            vec![ZoneCfg { name: "b".into(), x: 0.0, y: 0.0, w: 1.0, h: 0.5 }],
+        );
+        assert_eq!(cfg.zones_for("\\\\.\\DISPLAY1")[0].name, "b");
+        assert_eq!(cfg.zones_for("DISPLAY1")[0].name, "b");
+        assert_eq!(cfg.zones_for("DISPLAY2")[0].name, "a");
+    }
+
+    #[test]
+    fn rgba_parse_variants() {
+        assert_eq!(Rgba::parse("#abc", Rgba::new(0, 0, 0, 0)), Rgba::new(0xaa, 0xbb, 0xcc, 255));
+        assert_eq!(Rgba::parse("#11223344", Rgba::new(0, 0, 0, 0)), Rgba::new(0x11, 0x22, 0x33, 0x44));
+        assert_eq!(Rgba::parse("nope", Rgba::new(1, 2, 3, 4)), Rgba::new(1, 2, 3, 4));
+    }
+
+    #[test]
+    fn sanitize_clamps_values_and_breaks_overflow() {
+        let mut cfg: Config = toml::from_str(
+            r#"
+[canvas]
+opacity = 5.0
+active_opacity = -2.0
+[[zones]]
+name = "x"
+x = 0.8
+y = 0.0
+w = 0.9
+h = 1.0
+"#,
+        )
+        .unwrap();
+        sanitize(&mut cfg);
+        assert!(cfg.canvas.opacity <= 1.0 && cfg.canvas.opacity >= 0.0);
+        assert!(cfg.canvas.active_opacity >= 0.0);
+        assert!((cfg.zones[0].x + cfg.zones[0].w - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn trigger_parse() {
+        let t = |k: &str| TriggerCfg { key: k.into(), right_click_too: false }.trigger();
+        assert_eq!(t("alt"), Trigger::Alt);
+        assert_eq!(t("ctrl"), Trigger::Ctrl);
+        assert_eq!(t("shift"), Trigger::Shift);
+        assert_eq!(t("right_click"), Trigger::RightClick);
+        assert_eq!(t("bogus"), Trigger::None);
+    }
 }

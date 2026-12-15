@@ -261,3 +261,61 @@ pub fn neighbor(zones: &[Rect], cur: usize, dx: i32, dy: i32) -> Option<usize> {
     }
     forward.or(backward).map(|(_, i)| i)
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::ZoneCfg;
+
+    fn zc(name: &str, x: f64, y: f64, w: f64, h: f64) -> ZoneCfg {
+        ZoneCfg { name: name.into(), x, y, w, h }
+    }
+
+    #[test]
+    fn zones_px_left_right_overlap_one_px() {
+        let work = Rect { l: 0, t: 0, r: 3440, b: 1392 };
+        let zs = vec![zc("l", 0.0, 0.0, 0.5, 1.0), zc("r", 0.5, 0.0, 0.5, 1.0)];
+        let px = zones_px(&zs, work, 0.0, 1.0);
+        assert_eq!(px.len(), 2);
+        assert_eq!(px[0].l, 0);
+        assert_eq!(px[1].r, 3440);
+        assert_eq!(px[1].l, px[0].r - 1);
+    }
+
+    #[test]
+    fn pick_nearest_center_prefers_huge_full() {
+        let work = Rect { l: 0, t: 0, r: 3440, b: 1392 };
+        let zs = vec![
+            zc("l", 0.0, 0.0, 0.5, 1.0),
+            zc("r", 0.5, 0.0, 0.5, 1.0),
+            zc("full", 0.0, 0.0, 1.0, 1.0),
+        ];
+        let px = zones_px(&zs, work, 0.0, 1.0);
+        assert_eq!(pick_nearest(&px, 1720, 696, 0.9, 0.52), Some(2));
+        assert_eq!(pick_nearest(&px, 300, 696, 0.9, 0.52), Some(0));
+        assert_eq!(pick_nearest(&px, 3200, 696, 0.9, 0.52), Some(1));
+    }
+
+    #[test]
+    fn pick_nearest_outside_huge_radius_uses_concrete() {
+        let work = Rect { l: 0, t: 0, r: 3440, b: 1392 };
+        let zs = vec![
+            zc("l", 0.0, 0.0, 0.5, 1.0),
+            zc("r", 0.5, 0.0, 0.5, 1.0),
+            zc("full", 0.0, 0.0, 1.0, 1.0),
+        ];
+        let px = zones_px(&zs, work, 0.0, 1.0);
+        // 距中心 300px 之外仍应落到具体分区（靠左 → left）
+        assert_eq!(pick_nearest(&px, 100, 100, 0.9, 0.10), Some(0));
+    }
+
+    #[test]
+    fn neighbor_moves_left_right() {
+        let work = Rect { l: 0, t: 0, r: 1000, b: 500 };
+        let zs = vec![zc("a", 0.0, 0.0, 0.5, 1.0), zc("b", 0.5, 0.0, 0.5, 1.0)];
+        let px = zones_px(&zs, work, 0.0, 0.0);
+        assert_eq!(neighbor(&px, 0, 1, 0), Some(1));
+        assert_eq!(neighbor(&px, 1, -1, 0), Some(0));
+    }
+}

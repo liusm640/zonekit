@@ -8,7 +8,7 @@
   registers two scheduled tasks (ZoneKit: AtLogOn --watchdog, ZoneKit-Watch:
   every minute) and starts it.
 #>
-param([switch]$NoStart, [switch]$NoWatch, [switch]$KeepConfig)
+param([switch]$NoStart, [switch]$NoWatch, [switch]$KeepConfig, [switch]$Elevated)
 $ErrorActionPreference = 'Stop'
 $src = Split-Path -Parent $MyInvocation.MyCommand.Path
 $dst = Join-Path $env:LOCALAPPDATA 'zonekit'
@@ -21,6 +21,7 @@ if (-not $KeepConfig -or -not (Test-Path $cfgDst)) {
 }
 $exe = Join-Path $dst 'zonekit.exe'
 $user = "$env:COMPUTERNAME\$env:USERNAME"
+$rl = if ($Elevated) { 'Highest' } else { 'Limited' }
 
 Get-Process zonekit -ErrorAction SilentlyContinue | Stop-Process -Force
 foreach ($t in 'ZoneKit','ZoneKit-Watch') {
@@ -29,10 +30,10 @@ foreach ($t in 'ZoneKit','ZoneKit-Watch') {
 $action = New-ScheduledTaskAction -Execute $exe -Argument '--watchdog'
 $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName 'ZoneKit' -Action $action -Trigger $trigger -Settings $settings -RunLevel Limited -Force | Out-Null
+Register-ScheduledTask -TaskName 'ZoneKit' -Action $action -Trigger $trigger -Settings $settings -RunLevel $rl -Force | Out-Null
 if (-not $NoWatch) {
     $wt = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 1)
-    Register-ScheduledTask -TaskName 'ZoneKit-Watch' -Action $action -Trigger $wt -Settings $settings -RunLevel Limited -Force | Out-Null
+    Register-ScheduledTask -TaskName 'ZoneKit-Watch' -Action $action -Trigger $wt -Settings $settings -RunLevel $rl -Force | Out-Null
 }
 if (-not $NoStart) {
     Start-ScheduledTask -TaskName 'ZoneKit'
