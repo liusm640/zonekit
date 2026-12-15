@@ -21,6 +21,13 @@ English: [README.en.md](README.en.md)
 ### 方式三：直接运行
 `zonekit.exe` 单文件即可运行（配置/图标放同目录）。`zonekit.exe --open-config` 打开配置。
 
+## 设置界面
+
+托盘图标右键 → **设置…（浏览器）**，或命令行 `zonekit.exe --settings`，会打开内嵌的本地设置页
+（只监听 `127.0.0.1` 随机端口，关闭程序即失效）。可调：分区布局（带实时预览）、触发方式、快捷键、
+画布颜色/透明度/边框/圆角、阴影、徽章、行为（排除进程、全屏/最大化处理）、渲染后端。
+「保存并应用」会备份旧配置为 `config.toml.bak` 并立即重载生效，无需重启。
+
 ## 使用
 
 | 操作 | 行为 |
@@ -63,7 +70,7 @@ Rust 重写版：自由画布分区 + Alt 拖动吸附 + Win+方向键，替代�
 | M4 快捷键 | Win+方向键（低级键盘钩子，吞键阻止 Aero Snap） | ✅ 代码就绪 |
 | M5 实测 | e450 交互会话真机：布局/渲染/耗时（见 §6） | ✅ |
 | M6 交付 | 源码 + 配置 + 文档 + release 二进制 | ✅ |
-| GPU 后端 | Direct2D 探测可用；光栅化仍走 CPU（原因见 §7） | ⚠️ 部分 |
+| GPU 后端 | Direct2D 光栅化分区形状（`backend = "gpu"`），失败自动回退 CPU | ✅ |
 
 所有编译与运行测试**只在 e450 上做**（`C:\Users\liusm\zonekit`），未在本机运行。
 
@@ -317,20 +324,16 @@ target\release\zonekit.exe --gpu-probe    :: 探测 Direct2D（需 --features gp
 
 ---
 
-## 8. GPU 现状（如实说明）
+## 8. GPU 渲染
 
-- `zonekit --gpu-probe` 在 e450 上返回 **`Direct2D DC render target available`** —— 机器支持 D2D/GPU 合成。
-- 但**当前版本的分区光栅化仍走 CPU（tiny-skia）**，原因两条：
-  1. `wgpu` 在 rustup 的 GNU 工具链下编译需要 `dlltool.exe`（sysroot 未提供），链接失败；
-  2. 改用 `windows` crate + Direct2D 时，`ID2D1RenderTarget::CreateSolidColorBrush` 在 windows 0.58 的该 feature 组合下未暴露，无法建画笔。
-- 这不影响观感与响应：命中切换已是微秒级（真正的瓶颈在 `UpdateLayeredWindow` 上传，而非光栅化）。要接 GPU，最短路径是换 MSVC 工具链（`rustup default stable-msvc` + VS Build Tools），代码里 `gpu.rs` 的骨架可以直接补完。
-
----
+`renderer.backend = "gpu"`（默认）时，分区形状（填充 + 边框）由 **Direct2D**（`ID2D1DCRenderTarget`，绑到分层窗口的 DIB 内存 DC）光栅化，读回像素后叠加文字徽章上屏；`cpu` 走 tiny-skia。
+GPU 不可用、构建时未启用 `gpu` feature、或开启阴影时自动回退 CPU。默认构建已包含 `gpu` feature（`Cargo.toml` 的 `default = ["gpu"]`）。
+`zonekit.exe --gpu-probe` 可查看 Direct2D 是否可用；`--selftest N --dump out.png` 可导出底图做对比。
 
 ## 9. 已知限制
 
 1. Win+方向键与吸附的**端到端交互**未在 e450 用真实键鼠回归（避免模拟输入干扰你正在用的会话），逻辑与几何已用 `--check`/`--selftest` 验证；
-2. 多显示器时按「鼠标所在显示器」取布局，同型号双屏的绑定尚未区分；
+2. 多显示器按「鼠标所在显示器」取布局；可用 `[monitor_layouts]` 按设备名配独立布局；
 3. `focus` 类模板不涉及（本工具只用自由画布）；
 4. 全屏判定按「窗口矩形 == 显示器物理边界 ±2px」，个别无边框全屏程序可能被误判为全屏而禁用（可用 `disable_when_fullscreen = false` 关掉）。
 

@@ -1,6 +1,6 @@
 //! 配置：TOML，全部可调（画布几何/颜色/边框/阴影/字体/徽章/触发键/快捷键）。
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -57,7 +57,7 @@ impl Rgba {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct CanvasCfg {
     /// 分区之间留缝（像素）
@@ -106,7 +106,7 @@ impl Default for CanvasCfg {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct ShadowCfg {
     pub enabled: bool,
@@ -128,7 +128,7 @@ impl Default for ShadowCfg {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct BadgeCfg {
     /// 徽章直径（像素），按显示器缩放系数自动放大
@@ -157,7 +157,7 @@ impl Default for BadgeCfg {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct TriggerCfg {
     /// alt | ctrl | shift | right_click | none
@@ -205,7 +205,7 @@ impl TriggerCfg {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct HotkeyCfg {
     pub enabled: bool,
@@ -225,7 +225,7 @@ impl Default for HotkeyCfg {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct BehaviorCfg {
     /// 拖动多少像素才算开始拖
@@ -260,7 +260,7 @@ impl Default for BehaviorCfg {
     }
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct ZoneCfg {
     #[serde(default)]
     pub name: String,
@@ -271,7 +271,7 @@ pub struct ZoneCfg {
     pub h: f64,
 }
 
-#[derive(Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct RendererCfg {
     /// cpu = tiny-skia（默认，已验证 <4ms 切换）；gpu = Direct2D/wgpu（需 --features gpu 编译）
@@ -284,7 +284,7 @@ impl Default for RendererCfg {
     }
 }
 
-#[derive(Deserialize, Clone, Debug, Default)]
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Config {
     pub canvas: CanvasCfg,
@@ -312,6 +312,31 @@ impl Config {
             return v;
         }
         &self.zones
+    }
+
+    /// 写回 TOML（原子写 + 旧文件备份为 config.toml.bak）
+    pub fn save(&self, path: &std::path::Path) -> Result<(), String> {
+        let text = toml::to_string_pretty(self).map_err(|e| format!("序列化失败: {e}"))?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("创建目录失败: {e}"))?;
+        }
+        if path.exists() {
+            let _ = std::fs::copy(path, path.with_extension("toml.bak"));
+        }
+        let tmp = path.with_extension("toml.tmp");
+        std::fs::write(&tmp, text).map_err(|e| format!("写入失败: {e}"))?;
+        std::fs::rename(&tmp, path).map_err(|e| format!("替换失败: {e}"))?;
+        Ok(())
+    }
+
+    /// 出厂默认配置（与内置 config.toml 一致）
+    pub fn builtin_default() -> Self {
+        let mut cfg = toml::from_str::<Config>(crate::DEFAULT_CONFIG_TOML).unwrap_or_default();
+        if cfg.zones.is_empty() {
+            cfg.zones = default_zones();
+        }
+        sanitize(&mut cfg);
+        cfg
     }
 
     pub fn load(path: &std::path::Path) -> Self {
@@ -355,7 +380,7 @@ fn clamp_zones(list: &mut [ZoneCfg]) {
     }
 }
 
-fn sanitize(cfg: &mut Config) {
+pub fn sanitize(cfg: &mut Config) {
     clamp_zones(&mut cfg.zones);
     for list in cfg.monitor_layouts.values_mut() {
         clamp_zones(list);
@@ -373,6 +398,20 @@ fn sanitize(cfg: &mut Config) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn json_roundtrip_preserves_config() {
+        let cfg = Config::builtin_default();
+        let json = serde_json::to_string(&cfg).unwrap();
+        let back: Config = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.zones.len(), cfg.zones.len());
+        assert_eq!(back.trigger.key, cfg.trigger.key);
+        assert_eq!(back.renderer.backend, cfg.renderer.backend);
+        assert!((back.canvas.opacity - cfg.canvas.opacity).abs() < 1e-9);
+        let toml_text = toml::to_string_pretty(&back).unwrap();
+        let reparsed: Config = toml::from_str(&toml_text).unwrap();
+        assert_eq!(reparsed.zones.len(), cfg.zones.len());
+    }
 
     #[test]
     fn monitor_layouts_lookup() {

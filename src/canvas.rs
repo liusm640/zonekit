@@ -51,6 +51,10 @@ pub struct Canvas {
     toast_until: Option<Instant>,
     font: Option<fontdue::Font>,
     scale: f64,
+    #[cfg(feature = "gpu")]
+    gpu: Option<crate::gpu::Gpu>,
+    #[cfg(feature = "gpu")]
+    gpu_failed: bool,
 }
 
 impl Canvas {
@@ -115,6 +119,10 @@ impl Canvas {
                 toast_until: None,
                 font,
                 scale: 1.0,
+                #[cfg(feature = "gpu")]
+                gpu: None,
+                #[cfg(feature = "gpu")]
+                gpu_failed: false,
             })
         }
     }
@@ -122,6 +130,14 @@ impl Canvas {
     #[inline]
     pub fn font_loaded(&self) -> bool {
         self.font.is_some()
+    }
+
+    /// 诊断用：把当前底图存成 PNG（CPU/GPU 路径都能用）
+    pub fn dump_base_png(&self, path: &str) -> bool {
+        match self.base.as_ref() {
+            Some((_, _, pm)) => pm.save_png(path).is_ok(),
+            None => false,
+        }
     }
 
     pub fn hwnd(&self) -> win::HWND {
@@ -200,9 +216,73 @@ impl Canvas {
 
     // ---------------- 渲染 ----------------
 
+    /// GPU 路径：Direct2D 把分区形状画进 DIB → 读回 Pixmap（BGRA→RGBA）→ 叠字徽章。
+    /// 返回 None 表示放弃/失败（调用方回退 CPU）。
+    #[cfg(feature = "gpu")]
+    fn build_base_gpu(&mut self, work: Rect, zones: &[Rect], cfg: &Config) -> Option<bool> {
+        let w = work.w().max(1);
+        let h = work.h().max(1);
+        self.ensure_surface(w, h);
+        if self.bits.is_null() {
+            return Some(false);
+        }
+        if self.gpu_failed {
+            return Some(false);
+        }
+        if self.gpu.is_none() {
+            match crate::gpu::Gpu::new() {
+                Some(g) => self.gpu = Some(g),
+                None => {
+                    self.gpu_failed = true;
+                    return Some(false);
+                }
+            }
+        }
+        let ok = match self.gpu.as_ref() {
+            Some(g) => g.render_base(self.memdc, w, h, work, zones, cfg),
+            None => false,
+        };
+        if !ok {
+            self.gpu_failed = true;
+            self.gpu = None;
+            return Some(false);
+        }
+        let mut pm = Pixmap::new(w as u32, h as u32)?;
+        unsafe {
+            let src = std::slice::from_raw_parts(self.bits, (w * h * 4) as usize);
+            let dst = pm.data_mut();
+            for i in (0..src.len()).step_by(4) {
+                dst[i] = src[i + 2];
+                dst[i + 1] = src[i + 1];
+                dst[i + 2] = src[i];
+                dst[i + 3] = src[i + 3];
+            }
+        }
+        if cfg.badge.show {
+            if let Some(font) = self.font.as_ref() {
+                for (i, z) in zones.iter().enumerate() {
+                    draw_badge(&mut pm, *z, work, cfg, font, i + 1, false, self.scale);
+                }
+            }
+        }
+        self.base = Some((work, zones.to_vec(), pm));
+        self.tiles.clear();
+        self.tile_order.clear();
+        self.need_full = true;
+        crate::logln(&format!("[canvas] base rendered by Direct2D (gpu) {}x{}", w, h));
+        Some(true)
+    }
+
     fn build_base(&mut self, work: Rect, zones: &[Rect], cfg: &Config) {
         let w = work.w().max(1);
         let h = work.h().max(1);
+        #[cfg(feature = "gpu")]
+        if cfg.renderer.backend.eq_ignore_ascii_case("gpu") && !cfg.canvas.shadow.enabled {
+            if let Some(true) = self.build_base_gpu(work, zones, cfg) {
+                return;
+            }
+            crate::logln("[canvas] gpu base unavailable, fallback to cpu");
+        }
         let Some(mut pm) = Pixmap::new(w as u32, h as u32) else {
             crate::logln("canvas: base pixmap alloc failed");
             return;

@@ -56,8 +56,8 @@ exclude_tool_windows = false     # 是否排除 WS_EX_TOOLWINDOW 窗口（企业
 exclude_procs = ["mstsc.exe", "vmware.exe", "cs2.exe", "dota2.exe"]
 
 [renderer]
-# cpu（默认，已验证 2µs 切换）| gpu（当前版本仅探测，渲染仍走 cpu）
-backend = "cpu"
+# gpu = Direct2D 光栅化底图（推荐，无阴影时生效）；cpu = tiny-skia；GPU 不可用自动回退 cpu
+backend = "gpu"
 
 # ────────────────────────── 自由画布：分区 ──────────────────────────
 # 每一项都是 x/y/w/h 的比例；可以任意重叠，命中按「鼠标到 zone 中心最近」判断。

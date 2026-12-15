@@ -4,17 +4,24 @@ Free-canvas window zones for Windows — written in Rust (raw Win32 FFI, tiny-sk
 
 ## Install
 
-**Installer (recommended)** — download `ZoneKit-Setup-0.2.0.exe` from [Releases](../../releases/latest) and run it.
+**Installer (recommended)** — download `ZoneKit-Setup-0.3.0.exe` from [Releases](../../releases/latest) and run it.
 It installs per-user into `%LOCALAPPDATA%\Programs\ZoneKit`, registers two scheduled tasks
 (`ZoneKit`: at logon, `--watchdog`; `ZoneKit-Watch`: every minute) and starts the app.
 
-**Portable zip** — unzip `ZoneKit-0.2.0-win-x64-portable.zip`, then in an **elevated PowerShell**:
+**Portable zip** — unzip `ZoneKit-0.3.0-win-x64-portable.zip`, then in an **elevated PowerShell**:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 # add -Elevated to run the tasks with highest privileges (lets it drag admin-owned windows)
 # uninstall: powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 ```
+
+## Settings UI
+
+Right-click the tray icon → **设置…（浏览器）** (or run `zonekit.exe --settings`): a local settings page served on
+`127.0.0.1` (random port, only while ZoneKit runs). Edit zones (live preview), trigger, hotkeys, canvas
+colors/opacity/border/radius, shadow, badge, behavior (excluded processes, fullscreen/maximized handling) and
+renderer backend; **保存并应用** backs up the old file to `config.toml.bak` and reloads immediately.
 
 ## Usage
 
@@ -42,11 +49,10 @@ CI: pushing a `v*` tag runs `.github/workflows/release.yml` (MSVC build → Inno
 
 ## Known limitations
 
-- Raster is CPU (tiny-skia): hit-switch ≈ 1 µs, base warm ≈ 30–120 ms. GPU (Direct2D) is only probed via `--features gpu`, not wired.
+- Raster: Direct2D (GPU) by default for zone shapes (`renderer.backend = "gpu"`), tiny-skia CPU as fallback / when shadow is enabled; hit-switch ≈ 1 µs, base warm ≈ 30–120 ms.
 - Dragging windows of elevated processes requires the scheduled task to run as **Highest** (`install.ps1 -Elevated`).
 - Hooks need an interactive desktop session. On RDP disconnect the process stays alive and resumes on reconnect;
   switching to a *different* session (e.g. console login) needs a new instance there.
-- No settings GUI yet — edit `config.toml` (tray → Open config / Reload config).
 
 ## License
 

@@ -1,11 +1,11 @@
 [package]
 name = "zonekit"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "Free-canvas window zones with FancyZones-like snapping (Alt+drag) and Win+arrow hotkeys"
 
 [features]
-default = []
+default = ["gpu"]
 gpu = ["dep:windows"]
 
 [dependencies]
@@ -13,7 +13,9 @@ tiny-skia = "0.11"
 fontdue = "0.9"
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+serde_json = "1"
 windows = { version = "0.58", optional = true, features = [
+    "Foundation_Numerics",
     "Win32_Foundation",
     "Win32_Graphics_Direct2D",
     "Win32_Graphics_Direct2D_Common",

@@ -7,6 +7,7 @@
 mod canvas;
 #[cfg(feature = "gpu")]
 mod gpu;
+mod settings;
 mod config;
 mod snap;
 mod win;
@@ -317,6 +318,12 @@ impl App {
     }
 
     fn tick(&mut self) {
+        if settings::RELOAD_REQ.swap(false, Ordering::Relaxed) {
+            self.reload();
+        }
+        if settings::PREVIEW_REQ.swap(false, Ordering::Relaxed) {
+            self.preview();
+        }
         if self.last_beat.elapsed().as_secs() >= 30 {
             self.last_beat = Instant::now();
             logln(&format!(
@@ -690,6 +697,7 @@ unsafe fn show_menu(hwnd: win::HWND) {
         ("打开配置 config.toml", 1usize),
         ("重载配置", 2),
         ("预览画布（3 秒）", 3),
+        ("设置…（浏览器）", 6),
         ("检查更新（打开 Releases）", 5),
         ("退出 zonekit", 4),
     ] {
@@ -723,6 +731,7 @@ unsafe fn show_menu(hwnd: win::HWND) {
         }
         4 => win::PostQuitMessage(0),
         5 => open_url("https://github.com/liusm640/zonekit/releases/latest"),
+        6 => settings::open_in_browser(),
         _ => {}
     }
 }
@@ -758,7 +767,7 @@ unsafe extern "system" fn msg_proc(hwnd: win::HWND, msg: win::UINT, wp: win::WPA
         win::WM_COMMAND => {
             let id = (wp & 0xFFFF) as u32;
             unsafe {
-                if id >= 1 && id <= 5 {
+                if id >= 1 && id <= 6 {
                     // 复用菜单分支
                     match id {
                         1 => open_config(),
@@ -774,6 +783,7 @@ unsafe extern "system" fn msg_proc(hwnd: win::HWND, msg: win::UINT, wp: win::WPA
                         }
                         4 => win::PostQuitMessage(0),
                         5 => open_url("https://github.com/liusm640/zonekit/releases/latest"),
+                        6 => settings::open_in_browser(),
                         _ => {}
                     }
                 }
@@ -825,9 +835,9 @@ macro_rules! out {
     ($($arg:tt)*) => {{ logln(&format!($($arg)*)); }};
 }
 
-const DEFAULT_CONFIG_TOML: &str = include_str!("../config.toml");
+pub const DEFAULT_CONFIG_TOML: &str = include_str!("../config.toml");
 
-fn open_url(url: &str) {
+pub fn open_url(url: &str) {
     unsafe {
         let u = win::wide(url);
         let op = win::wide("open");
@@ -920,7 +930,7 @@ fn monitors_sig(ms: &[zones::Monitor]) -> u64 {
     h.finish()
 }
 
-fn config_path() -> PathBuf {
+pub fn config_path() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         let dir = exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
         let beside = dir.join("config.toml");
@@ -1002,6 +1012,20 @@ fn main() {
         open_config();
         return;
     }
+    if args.iter().any(|a| a == "--settings") {
+        settings::open_in_browser();
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--settings-serve") {
+        let secs: u64 = args.get(pos + 1).and_then(|v| v.parse().ok()).unwrap_or(30);
+        settings::start();
+        match settings::url() {
+            Some(u) => out!("[settings] {u}"),
+            None => out!("[settings] failed to start"),
+        }
+        std::thread::sleep(Duration::from_secs(secs));
+        return;
+    }
 
     if let Some(pos) = args.iter().position(|a| a == "--pick") {
         let x: i32 = args.get(pos + 1).and_then(|v| v.parse().ok()).unwrap_or(0);
@@ -1060,6 +1084,12 @@ fn main() {
         let t0 = std::time::Instant::now();
         canvas.warm(mon.work, &zs, &cfg, mon.scale());
         out!("[selftest] warm = {:?}", t0.elapsed());
+        if let Some(pos) = args.iter().position(|a| a == "--dump") {
+            if let Some(path) = args.get(pos + 1) {
+                let ok = canvas.dump_base_png(path);
+                out!("[selftest] dump {path} ok={ok}");
+            }
+        }
         let t1 = std::time::Instant::now();
         canvas.show(mon.work, &zs, Some(zs.len().saturating_sub(1)), &cfg, mon.scale());
         out!("[selftest] first show = {:?}", t1.elapsed());
@@ -1140,6 +1170,8 @@ fn main() {
     if let Ok(mut a) = app().try_lock() {
         a.warm();
     }
+
+    settings::start();
 
     // 钩子跑在独立线程：主线程 tick / 画布再忙也不会拖慢输入
     std::thread::spawn(|| unsafe {

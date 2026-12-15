@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.2.0）
+# zonekit 路线图 / 状态（v0.3.0）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -11,9 +11,11 @@
 - [x] **检查更新入口**：托盘菜单 → 打开 Releases 页面（https://github.com/liusm640/zonekit/releases/latest）
 - [x] **英文 README**（README.en.md）
 
+## 已完成（0.3.0）
+- [x] **设置界面**：内嵌本地 Web 设置页（`127.0.0.1` 随机端口），分区实时预览、全部配置项、保存即重载（备份 `config.toml.bak`）；托盘「设置…」/ `--settings`
+- [x] **GPU 渲染**：Direct2D（`ID2D1DCRenderTarget`）光栅化分区形状，默认构建含 `gpu` feature、默认 `backend = "gpu"`，不可用/阴影时自动回退 CPU
+
 ## 待办
-- [ ] **设置界面**：目前托盘菜单 + 记事本编辑 TOML / 托盘「打开配置 / 重载配置」。下一步：原生设置窗口或本地 Web 设置页。
-- [ ] **GPU 渲染**：`renderer = "gpu"` 目前等价 CPU（Direct2D 只做探测，未接光栅化）。
 - [ ] 吸附动画 / 拖动中的更平滑反馈。
 - [ ] 自动更新下载与自替换（现在只打开 Releases 页）。
 - [ ] Authenticode 代码签名（可选；需证书）。

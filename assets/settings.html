@@ -1,0 +1,465 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ZoneKit 设置</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1c2430; --muted: #6b7686; --line: #e3e7ee;
+    --accent: #2563eb; --accent-ink: #ffffff; --ok: #16a34a; --danger: #dc2626;
+    --input: #ffffff; --shadow: 0 1px 2px rgba(16, 24, 40, .06), 0 1px 3px rgba(16, 24, 40, .08);
+    --mono: ui-monospace, "JetBrains Mono", Consolas, "Courier New", monospace;
+    --sans: -apple-system, "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0f1216; --panel: #171b22; --text: #e6eaf2; --muted: #8b95a7; --line: #262c36;
+      --accent: #3b82f6; --accent-ink: #ffffff; --ok: #22c55e; --danger: #f87171;
+      --input: #0f1216; --shadow: 0 1px 2px rgba(0, 0, 0, .4);
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--sans); font-size: 14px; }
+  header {
+    position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 12px;
+    padding: 12px 20px; background: color-mix(in srgb, var(--panel) 92%, transparent);
+    backdrop-filter: blur(8px); border-bottom: 1px solid var(--line);
+  }
+  header h1 { font-size: 16px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  .pills { display: flex; gap: 6px; margin-left: 4px; }
+  .pill { font-size: 11px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); font-family: var(--mono); }
+  .spacer { flex: 1; }
+  button {
+    font: inherit; cursor: pointer; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); padding: 7px 12px; line-height: 1.2;
+  }
+  button:hover { border-color: color-mix(in srgb, var(--accent) 50%, var(--line)); }
+  button.primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+  button.ghost { background: transparent; }
+  button.danger { color: var(--danger); }
+  main { display: grid; grid-template-columns: 190px minmax(0, 1fr); gap: 20px; max-width: 1180px; margin: 0 auto; padding: 20px; }
+  nav { position: sticky; top: 66px; align-self: start; display: flex; flex-direction: column; gap: 2px; }
+  nav a { color: var(--muted); text-decoration: none; padding: 7px 10px; border-radius: 7px; font-size: 13px; }
+  nav a:hover { background: var(--panel); color: var(--text); }
+  section.card {
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: var(--shadow); padding: 16px 18px; margin-bottom: 16px; scroll-margin-top: 70px;
+  }
+  section.card h2 { font-size: 14px; margin: 0 0 4px; font-weight: 650; }
+  section.card p.desc { margin: 0 0 12px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+  .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 20px; }
+  .field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+  .field.wide { grid-column: 1 / -1; }
+  .field label { font-size: 12.5px; color: var(--muted); }
+  .field .row { display: flex; align-items: center; gap: 8px; }
+  input[type=text], input[type=number], select, textarea {
+    font: inherit; color: var(--text); background: var(--input); border: 1px solid var(--line);
+    border-radius: 8px; padding: 6px 8px; width: 100%; min-width: 0;
+  }
+  input[type=number] { font-family: var(--mono); font-size: 13px; }
+  input[type=color] { width: 34px; height: 30px; padding: 0; border: 1px solid var(--line); border-radius: 7px; background: none; cursor: pointer; flex: none; }
+  input[type=range] { flex: 1; accent-color: var(--accent); }
+  .range-val { font-family: var(--mono); font-size: 12px; color: var(--muted); width: 42px; text-align: right; flex: none; }
+  .check { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+  .check input { accent-color: var(--accent); width: 15px; height: 15px; }
+  textarea { font-family: var(--mono); font-size: 12.5px; min-height: 76px; resize: vertical; }
+  .hint { font-size: 11.5px; color: var(--muted); }
+  /* zones */
+  .zones-wrap { display: grid; grid-template-columns: 1fr 1.05fr; gap: 18px; align-items: start; }
+  .zone-row { display: grid; grid-template-columns: minmax(96px, 1.6fr) repeat(4, minmax(44px, .8fr)) 28px; gap: 6px; align-items: center; margin-bottom: 6px; }
+  .zone-row input[type=text] { font-size: 12.5px; }
+  .zone-row input[type=number] { font-size: 12px; }
+  .zone-row button { padding: 4px 6px; font-size: 12px; }
+  .zones-head { display: grid; grid-template-columns: minmax(96px, 1.6fr) repeat(4, minmax(44px, .8fr)) 28px; gap: 6px; font-size: 11px; color: var(--muted); margin-bottom: 4px; padding: 0 2px; }
+  svg#preview { width: 100%; height: auto; border-radius: 10px; border: 1px solid var(--line); background: #10141b; display: block; }
+  #toast {
+    position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%) translateY(10px);
+    background: #111827; color: #fff; padding: 8px 14px; border-radius: 9px; font-size: 13px;
+    opacity: 0; transition: opacity .18s, transform .18s; pointer-events: none; box-shadow: 0 6px 20px rgba(0,0,0,.25);
+  }
+  #toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  #toast.err { background: #991b1b; }
+  footer { text-align: center; color: var(--muted); font-size: 12px; padding: 0 0 28px; }
+  @media (max-width: 820px) {
+    main { grid-template-columns: 1fr; padding: 14px; }
+    nav { position: static; flex-direction: row; overflow-x: auto; gap: 4px; }
+    .grid { grid-template-columns: 1fr; }
+    .zones-wrap { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>ZoneKit 设置</h1>
+  <span class="pills"><span class="pill" id="pill-version">v—</span><span class="pill" id="pill-backend">backend —</span></span>
+  <span class="spacer"></span>
+  <button id="btn-preview" title="在桌面上显示 3 秒画布">预览画布</button>
+  <button id="btn-reload" class="ghost">重新载入</button>
+  <button id="btn-defaults" class="ghost">恢复默认</button>
+  <button id="btn-save" class="primary">保存并应用</button>
+</header>
+
+<main>
+  <nav>
+    <a href="#sec-zones">分区布局</a>
+    <a href="#sec-trigger">触发方式</a>
+    <a href="#sec-hotkeys">快捷键</a>
+    <a href="#sec-canvas">画布</a>
+    <a href="#sec-shadow">阴影</a>
+    <a href="#sec-badge">徽章</a>
+    <a href="#sec-behavior">行为</a>
+    <a href="#sec-renderer">渲染</a>
+  </nav>
+
+  <div id="content">
+    <section class="card" id="sec-zones">
+      <h2>分区布局</h2>
+      <p class="desc">每个分区用相对比例 (x, y, w, h ∈ 0..1) 描述，换分辨率/DPI 自动适配。右侧是实时预览。</p>
+      <div class="zones-wrap">
+        <div>
+          <div class="zones-head"><span>名称</span><span>x</span><span>y</span><span>w</span><span>h</span><span></span></div>
+          <div id="zone-list"></div>
+          <button id="btn-add-zone" style="margin-top:6px">＋ 添加分区</button>
+        </div>
+        <svg id="preview" viewBox="0 0 1000 600" preserveAspectRatio="xMidYMid meet"></svg>
+      </div>
+    </section>
+
+    <section class="card" id="sec-trigger">
+      <h2>触发方式</h2>
+      <p class="desc">拖动窗口时按住触发键才显示画布并吸附；松手前松开触发键也会吸附（1.5 秒宽容期）。</p>
+      <div class="grid" id="form-trigger"></div>
+    </section>
+
+    <section class="card" id="sec-hotkeys">
+      <h2>快捷键</h2>
+      <p class="desc">Win + 方向键在分区之间移动当前窗口（会吞掉系统自带的 Aero Snap）。</p>
+      <div class="grid" id="form-hotkeys"></div>
+    </section>
+
+    <section class="card" id="sec-canvas">
+      <h2>画布</h2>
+      <p class="desc">未命中/命中状态的颜色、透明度、边框、圆角；overlap_px 让相邻分区重叠 1px 消除缝隙。</p>
+      <div class="grid" id="form-canvas"></div>
+    </section>
+
+    <section class="card" id="sec-shadow">
+      <h2>阴影</h2>
+      <p class="desc">阴影开启时画布走 CPU 渲染（Direct2D 暂不支持阴影）。</p>
+      <div class="grid" id="form-shadow"></div>
+    </section>
+
+    <section class="card" id="sec-badge">
+      <h2>徽章（数字角标）</h2>
+      <p class="desc">每个分区中心的圆形数字标记，尺寸按显示器 DPI 缩放。</p>
+      <div class="grid" id="form-badge"></div>
+    </section>
+
+    <section class="card" id="sec-behavior">
+      <h2>行为</h2>
+      <p class="desc">拖动阈值、去抖、全屏/最大化处理、排除的应用进程。</p>
+      <div class="grid" id="form-behavior"></div>
+    </section>
+
+    <section class="card" id="sec-renderer">
+      <h2>渲染</h2>
+      <p class="desc">gpu = Direct2D 光栅化底图（无阴影时生效）；cpu = tiny-skia。GPU 不可用时自动回退 CPU。</p>
+      <div class="grid" id="form-renderer"></div>
+    </section>
+
+    <footer>配置保存在 %LOCALAPPDATA%\zonekit\config.toml（保存前旧文件备份为 config.toml.bak）· 仅本机可访问</footer>
+  </div>
+</main>
+<div id="toast"></div>
+
+<script>
+"use strict";
+let cfg = null;
+let hoverZone = -1;
+
+const $ = (s, r = document) => r.querySelector(s);
+const el = (tag, attrs = {}, ...kids) => {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (k === "class") n.className = v;
+    else if (k === "text") n.textContent = v;
+    else if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+    else if (v === true) n.setAttribute(k, "");
+    else if (v !== false && v != null) n.setAttribute(k, v);
+  }
+  if (attrs.id && !attrs.name) n.setAttribute("name", attrs.id);
+  for (const kid of kids) if (kid != null) n.append(kid);
+  return n;
+};
+function getPath(obj, path) { return path.split(".").reduce((o, k) => (o == null ? o : o[k]), obj); }
+function setPath(obj, path, val) {
+  const ks = path.split("."); let o = obj;
+  for (let i = 0; i < ks.length - 1; i++) o = o[ks[i]];
+  o[ks[ks.length - 1]] = val;
+}
+function toast(msg, isErr = false) {
+  const t = $("#toast"); t.textContent = msg; t.className = "show" + (isErr ? " err" : "");
+  clearTimeout(t._h); t._h = setTimeout(() => (t.className = ""), 2200);
+}
+function parseColor(hex) {
+  let s = String(hex || "").trim().replace(/^#/, "");
+  if (s.length === 3) s = s.split("").map(c => c + c).join("");
+  if (s.length === 6) s += "FF";
+  if (!/^[0-9a-fA-F]{8}$/.test(s)) return null;
+  return { r: parseInt(s.slice(0, 2), 16), g: parseInt(s.slice(2, 4), 16), b: parseInt(s.slice(4, 6), 16), a: parseInt(s.slice(6, 8), 16) };
+}
+const hex2 = n => n.toString(16).padStart(2, "0");
+
+// ---------- schema-driven fields ----------
+const SECTIONS = {
+  trigger: [
+    { path: "trigger.key", label: "触发键", type: "select", options: [["shift", "Shift"], ["alt", "Alt"], ["ctrl", "Ctrl"], ["right_click", "鼠标右键"], ["none", "禁用拖动触发"]] },
+    { path: "trigger.right_click_too", label: "同时允许按住鼠标右键拖动", type: "checkbox" },
+  ],
+  hotkeys: [
+    { path: "hotkeys.enabled", label: "启用 Win + 方向键", type: "checkbox" },
+    { path: "hotkeys.horizontal", label: "Win + ← / → 横向切换", type: "checkbox" },
+    { path: "hotkeys.vertical", label: "Win + ↑ / ↓ 纵向切换（关闭则交给系统最大化/还原）", type: "checkbox", wide: true },
+  ],
+  canvas: [
+    { path: "canvas.gap", label: "分区之间的缝隙 (px)", type: "number", step: 0.5 },
+    { path: "canvas.overlap_px", label: "相邻分区重叠 (px)", type: "number", step: 0.5 },
+    { path: "canvas.opacity", label: "未命中填充不透明度", type: "range", min: 0, max: 1, step: 0.01 },
+    { path: "canvas.active_opacity", label: "命中填充不透明度", type: "range", min: 0, max: 1, step: 0.01 },
+    { path: "canvas.fill_color", label: "未命中填充色", type: "color" },
+    { path: "canvas.active_fill_color", label: "命中填充色", type: "color" },
+    { path: "canvas.border_width", label: "未命中边框宽度", type: "number", step: 0.5 },
+    { path: "canvas.active_border_width", label: "命中边框宽度", type: "number", step: 0.5 },
+    { path: "canvas.border_color", label: "未命中边框色", type: "color" },
+    { path: "canvas.active_border_color", label: "命中边框色", type: "color" },
+    { path: "canvas.radius", label: "圆角 (px，0 = 直角)", type: "number", step: 1 },
+    { path: "canvas.huge_zone_ratio", label: "兜底分区面积占比阈值", type: "number", step: 0.05, min: 0.1, max: 1 },
+    { path: "canvas.huge_zone_center_radius", label: "兜底分区中心触发半径（× 屏幕短边）", type: "number", step: 0.01, min: 0.05, max: 1 },
+  ],
+  shadow: [
+    { path: "canvas.shadow.enabled", label: "启用阴影", type: "checkbox", wide: true },
+    { path: "canvas.shadow.color", label: "阴影颜色", type: "color" },
+    { path: "canvas.shadow.blur", label: "模糊半径", type: "number", step: 1 },
+    { path: "canvas.shadow.offset_x", label: "水平偏移", type: "number", step: 1 },
+    { path: "canvas.shadow.offset_y", label: "垂直偏移", type: "number", step: 1 },
+  ],
+  badge: [
+    { path: "badge.show", label: "显示数字徽章", type: "checkbox", wide: true },
+    { path: "badge.size", label: "徽章直径 (px)", type: "number", step: 1 },
+    { path: "badge.font_size", label: "未命中小字号", type: "number", step: 1 },
+    { path: "badge.active_font_size", label: "命中字号", type: "number", step: 1 },
+    { path: "badge.background", label: "未命中背景色", type: "color" },
+    { path: "badge.active_background", label: "命中背景色", type: "color" },
+    { path: "badge.text_color", label: "文字颜色", type: "color" },
+    { path: "badge.font_path", label: "字体文件路径", type: "text", wide: true, hint: "留空或文件不存在时自动回退 Segoe UI Semibold → 微软雅黑 → Arial" },
+  ],
+  behavior: [
+    { path: "behavior.drag_threshold", label: "拖动阈值 (px)", type: "number", step: 1, min: 1, max: 64 },
+    { path: "behavior.redraw_debounce_ms", label: "重绘去抖 (ms)", type: "number", step: 5, min: 0, max: 500 },
+    { path: "behavior.disable_when_fullscreen", label: "目标窗口全屏时不接管", type: "checkbox" },
+    { path: "behavior.disable_when_maximized", label: "目标窗口最大化时不接管", type: "checkbox" },
+    { path: "behavior.exclude_tool_windows", label: "排除工具窗口 (WS_EX_TOOLWINDOW)", type: "checkbox" },
+    { path: "behavior.exclude_procs", label: "排除的进程（每行一个，如 mstsc.exe）", type: "lines", wide: true },
+  ],
+  renderer: [
+    { path: "renderer.backend", label: "渲染后端", type: "select", options: [["gpu", "gpu — Direct2D（推荐）"], ["cpu", "cpu — tiny-skia"]] },
+  ],
+};
+
+function fieldNode(f) {
+  const wrap = el("div", { class: "field" + (f.wide ? " wide" : "") });
+  const id = "f_" + f.path.replace(/\./g, "_");
+  const v = getPath(cfg, f.path);
+  if (f.type === "checkbox") {
+    const cb = el("input", { type: "checkbox", id });
+    cb.checked = !!v;
+    cb.addEventListener("change", () => { setPath(cfg, f.path, cb.checked); refreshPreview(); });
+    wrap.append(el("label", { class: "check" }, cb, f.label));
+  } else {
+    wrap.append(el("label", { for: id, text: f.label }));
+    const row = el("div", { class: "row" });
+    if (f.type === "select") {
+      const sel = el("select", { id });
+      for (const [val, text] of f.options) sel.append(el("option", { value: val, text }));
+      sel.value = String(v);
+      sel.addEventListener("change", () => { setPath(cfg, f.path, sel.value); refreshPreview(); });
+      row.append(sel);
+    } else if (f.type === "number") {
+      const inp = el("input", { type: "number", id, step: f.step ?? 1 });
+      if (f.min != null) inp.min = f.min; if (f.max != null) inp.max = f.max;
+      inp.value = String(v);
+      inp.addEventListener("input", () => {
+        const n = Number(inp.value); if (Number.isFinite(n)) { setPath(cfg, f.path, n); refreshPreview(); }
+      });
+      row.append(inp);
+    } else if (f.type === "range") {
+      const r = el("input", { type: "range", id, min: f.min ?? 0, max: f.max ?? 1, step: f.step ?? 0.01 });
+      const out = el("span", { class: "range-val", text: Number(v).toFixed(2) });
+      r.value = String(v);
+      r.addEventListener("input", () => {
+        const n = Number(r.value); setPath(cfg, f.path, n); out.textContent = n.toFixed(2); refreshPreview();
+      });
+      row.append(r, out);
+    } else if (f.type === "color") {
+      const txt = el("input", { type: "text", id, spellcheck: "false" });
+      txt.value = String(v);
+      const pick = el("input", { type: "color", name: id + "_pick" });
+      const c = parseColor(v);
+      pick.value = c ? "#" + hex2(c.r) + hex2(c.g) + hex2(c.b) : "#000000";
+      txt.addEventListener("input", () => {
+        const cc = parseColor(txt.value);
+        if (cc) { pick.value = "#" + hex2(cc.r) + hex2(cc.g) + hex2(cc.b); setPath(cfg, f.path, txt.value.trim()); refreshPreview(); }
+      });
+      pick.addEventListener("input", () => {
+        const cc = parseColor(txt.value) || { a: 255 };
+        const hx = pick.value.slice(1);
+        const a = (cc.a === 255 ? "" : hex2(cc.a));
+        txt.value = "#" + hx + a;
+        setPath(cfg, f.path, txt.value); refreshPreview();
+      });
+      row.append(pick, txt);
+    } else if (f.type === "lines") {
+      const ta = el("textarea", { id, spellcheck: "false" });
+      ta.value = (v || []).join("\n");
+      ta.addEventListener("input", () => {
+        setPath(cfg, f.path, ta.value.split(/\r?\n/).map(s => s.trim()).filter(Boolean));
+      });
+      wrap.append(ta);
+    } else {
+      const inp = el("input", { type: "text", id, spellcheck: "false" });
+      inp.value = v == null ? "" : String(v);
+      inp.addEventListener("input", () => { setPath(cfg, f.path, inp.value); });
+      row.append(inp);
+    }
+    wrap.append(row);
+    if (f.hint) wrap.append(el("div", { class: "hint", text: f.hint }));
+  }
+  return wrap;
+}
+
+function renderForms() {
+  for (const [sec, fields] of Object.entries(SECTIONS)) {
+    const box = $("#form-" + sec); box.textContent = "";
+    for (const f of fields) box.append(fieldNode(f));
+  }
+  renderZones();
+  refreshPreview();
+}
+
+function renderZones() {
+  const list = $("#zone-list"); list.textContent = "";
+  cfg.zones.forEach((z, i) => {
+    const row = el("div", { class: "zone-row" });
+    const mk = (key, type) => {
+      const inp = el("input", { type, value: String(z[key]), step: type === "number" ? 0.01 : null, name: "zone_" + i + "_" + key });
+      if (type === "number") inp.min = 0; if (type === "number") inp.max = 1;
+      inp.addEventListener("input", () => {
+        if (type === "number") { const n = Number(inp.value); if (Number.isFinite(n)) z[key] = n; }
+        else z[key] = inp.value;
+        refreshPreview();
+      });
+      inp.addEventListener("focus", () => { hoverZone = i; refreshPreview(); });
+      inp.addEventListener("blur", () => { hoverZone = -1; refreshPreview(); });
+      return inp;
+    };
+    row.append(mk("name", "text"), mk("x", "number"), mk("y", "number"), mk("w", "number"), mk("h", "number"));
+    const del = el("button", { class: "danger", title: "删除", text: "×" });
+    del.addEventListener("click", () => { cfg.zones.splice(i, 1); renderZones(); refreshPreview(); });
+    row.append(del);
+    list.append(row);
+  });
+}
+
+function svgEl(tag, attrs = {}) {
+  const n = document.createElementNS("http://www.w3.org/2000/svg", tag);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  return n;
+}
+function refreshPreview() {
+  if (!cfg) return;
+  const svg = $("#preview"); svg.textContent = "";
+  const W = 1000, H = 600;
+  const fc = parseColor(cfg.canvas.fill_color) || { r: 59, g: 130, b: 246, a: 255 };
+  const bc = parseColor(cfg.canvas.active_fill_color) || { r: 34, g: 197, b: 94, a: 255 };
+  const bg = svgEl("rect", { x: 0, y: 0, width: W, height: H, fill: "#10141b" });
+  svg.append(bg);
+  cfg.zones.forEach((z, i) => {
+    const x = z.x * W, y = z.y * H, w = z.w * W, h = z.h * H;
+    const active = i === hoverZone;
+    const c = active ? bc : fc;
+    const rect = svgEl("rect", {
+      x: x + 1, y: y + 1, width: Math.max(0, w - 2), height: Math.max(0, h - 2),
+      rx: cfg.canvas.radius || 0,
+      fill: `rgba(${c.r},${c.g},${c.b},${active ? Math.max(0.25, cfg.canvas.active_opacity) : Math.max(0.12, cfg.canvas.opacity)})`,
+      stroke: active ? cfg.canvas.active_border_color : cfg.canvas.border_color,
+      "stroke-width": active ? 2.5 : 1.2,
+    });
+    svg.append(rect);
+    const t = svgEl("text", {
+      x: x + w / 2, y: y + h / 2 + 7, "text-anchor": "middle",
+      fill: "#ffffff", "font-size": 22, "font-family": "monospace", "font-weight": 700,
+      "pointer-events": "none",
+    });
+    t.textContent = String(i + 1);
+    svg.append(t);
+    const n = svgEl("text", {
+      x: x + 10, y: y + 22, fill: "#e5e7eb", "font-size": 14, "font-family": "sans-serif", "opacity": 0.85,
+    });
+    n.textContent = z.name || "";
+    svg.append(n);
+  });
+}
+
+// ---------- API ----------
+async function api(method, url, body) {
+  const opt = { method, headers: { "X-ZoneKit": "1" } };
+  if (body !== undefined) { opt.headers["Content-Type"] = "application/json"; opt.body = JSON.stringify(body); }
+  const res = await fetch(url, opt);
+  const j = await res.json().catch(() => ({ ok: false, error: "响应解析失败" }));
+  if (!res.ok || j.ok === false) throw new Error(j.error || ("HTTP " + res.status));
+  return j;
+}
+async function loadConfig() {
+  const res = await fetch("/api/config", { cache: "no-store" });
+  cfg = await res.json();
+  renderForms();
+}
+async function loadStatus() {
+  try {
+    const s = await (await fetch("/api/status", { cache: "no-store" })).json();
+    $("#pill-version").textContent = "v" + s.version;
+    $("#pill-backend").textContent = "backend " + s.backend;
+  } catch (e) {}
+}
+
+$("#btn-save").addEventListener("click", async () => {
+  try {
+    await api("POST", "/api/config", cfg);
+    toast("已保存并应用");
+    loadStatus();
+  } catch (e) { toast("保存失败：" + e.message, true); }
+});
+$("#btn-reload").addEventListener("click", async () => {
+  try { await loadConfig(); await loadStatus(); toast("已从磁盘重新载入"); }
+  catch (e) { toast("载入失败：" + e.message, true); }
+});
+$("#btn-defaults").addEventListener("click", async () => {
+  try {
+    const d = await (await fetch("/api/defaults", { cache: "no-store" })).json();
+    cfg = d; renderForms(); toast("已填入默认值（点「保存并应用」生效）");
+  } catch (e) { toast("读取默认值失败：" + e.message, true); }
+});
+$("#btn-preview").addEventListener("click", async () => {
+  try { await api("POST", "/api/preview"); toast("画布预览 3 秒"); }
+  catch (e) { toast("预览失败：" + e.message, true); }
+});
+$("#btn-add-zone").addEventListener("click", () => {
+  cfg.zones.push({ name: "zone-" + (cfg.zones.length + 1), x: 0.0, y: 0.0, w: 0.5, h: 0.5 });
+  renderZones(); refreshPreview();
+});
+
+loadConfig().then(loadStatus).catch(e => toast("载入配置失败：" + e.message, true));
+</script>
+</body>
+</html>
