@@ -88,6 +88,53 @@ struct App {
 }
 
 static APP: OnceLock<Mutex<App>> = OnceLock::new();
+
+/// 钩子线程需要的配置快照（避免在钩子里锁 APP）
+struct HookCfg {
+    trigger_vk: Option<u32>,
+    right_ok: bool,
+    exclude_procs: Vec<String>,
+    exclude_maximized: bool,
+    exclude_tool_windows: bool,
+}
+
+static HOOK_CFG: OnceLock<std::sync::RwLock<HookCfg>> = OnceLock::new();
+
+fn hook_cfg() -> &'static std::sync::RwLock<HookCfg> {
+    HOOK_CFG.get_or_init(|| {
+        std::sync::RwLock::new(HookCfg {
+            trigger_vk: None,
+            right_ok: false,
+            exclude_procs: Vec::new(),
+            exclude_maximized: false,
+            exclude_tool_windows: false,
+        })
+    })
+}
+
+fn update_hook_cfg(cfg: &Config) {
+    if let Ok(mut hc) = hook_cfg().write() {
+        hc.trigger_vk = cfg.trigger.vk();
+        hc.right_ok = cfg.trigger.trigger() == Trigger::RightClick || cfg.trigger.right_click_too;
+        hc.exclude_procs = cfg.behavior.exclude_procs.clone();
+        hc.exclude_maximized = cfg.behavior.disable_when_maximized;
+        hc.exclude_tool_windows = cfg.behavior.exclude_tool_windows;
+    }
+}
+/// 自定义拖动（浏览器标签/自绘标题栏）：钩子线程直接移动窗口，不依赖应用自己的拖动逻辑
+static CUSTOM_DRAG: AtomicBool = AtomicBool::new(false);
+static DRAG_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static DRAG_OFF: AtomicI64 = AtomicI64::new(0);
+static DRAG_START: AtomicI64 = AtomicI64::new(0);
+static DRAG_MOVED: AtomicBool = AtomicBool::new(false);
+static ALLOW_INJECTED: AtomicBool = AtomicBool::new(false);
+static SYNTHESIZING: AtomicBool = AtomicBool::new(false);
+/// 合成点击后的一小段时间内忽略注入事件（防止被再次转换成拖动）
+static SYNTH_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// 待补发的点击：0=无 1=待按下 2=待抬起
+static SYNTH_PENDING: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+static SYNTH_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 static LAST_TRIG: AtomicBool = AtomicBool::new(false);
 static VERBOSE: AtomicBool = AtomicBool::new(false);
 
@@ -208,6 +255,26 @@ fn app() -> &'static Mutex<App> {
         .expect("app not initialized")
 }
 
+/// 分两拍补发一次点击（down → 约 40ms → up）
+fn pump_synth_click() {
+    let st = SYNTH_PENDING.load(Ordering::Relaxed);
+    if st == 0 {
+        return;
+    }
+    let now = unsafe { win::GetTickCount64() };
+    if now < SYNTH_AT.load(Ordering::Relaxed) {
+        return;
+    }
+    if st == 1 {
+        unsafe { win::mouse_event(win::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0) };
+        SYNTH_PENDING.store(2, Ordering::Relaxed);
+        SYNTH_AT.store(now + 45, Ordering::Relaxed);
+    } else {
+        unsafe { win::mouse_event(win::MOUSEEVENTF_LEFTUP, 0, 0, 0, 0) };
+        SYNTH_PENDING.store(0, Ordering::Relaxed);
+    }
+}
+
 impl App {
     fn reload(&mut self) {
         self.cfg = Config::load(&config_path());
@@ -254,6 +321,7 @@ impl App {
     }
 
     fn refresh_layout(&mut self) {
+        update_hook_cfg(&self.cfg);
         self.monitors = zones::monitors();
         if self.monitors.is_empty() {
             return;
@@ -318,6 +386,7 @@ impl App {
     }
 
     fn tick(&mut self) {
+        pump_synth_click();
         if settings::RELOAD_REQ.swap(false, Ordering::Relaxed) {
             self.reload();
         }
@@ -561,13 +630,163 @@ impl App {
 
 // ---------------- 钩子 ----------------
 
+/// 触发键按住时，点在「自绘标题栏/浏览器标签」上（顶部条带且命中 HTCLIENT）：
+/// 吞掉左键按下，由我们自己的拖动逻辑移动窗口（SetWindowPos 跟随光标）。
+/// 这样 Chrome/Edge 不会启动标签拖拽（撕裂/换位），窗口跟手。
+unsafe fn try_tab_drag(hwnd: win::HWND, info: &win::MSLLHOOKSTRUCT) -> bool {
+    let injected = info.flags & win::LLMHF_INJECTED != 0;
+    if injected && !ALLOW_INJECTED.load(Ordering::Relaxed) {
+        return false;
+    }
+    if SYNTHESIZING.load(Ordering::Relaxed) || win::GetTickCount64() < SYNTH_UNTIL.load(Ordering::Relaxed) {
+        return false;
+    }
+    let Some(lock) = HOOK_CFG.get() else {
+        return false;
+    };
+    let Ok(hc) = lock.read() else {
+        return false;
+    };
+    let trig = hc
+        .trigger_vk
+        .map_or(false, |vk| (win::GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0)
+        || (hc.right_ok && RMOUSE_DOWN.load(Ordering::Relaxed));
+    if !trig {
+        return false;
+    }
+    let (x, y) = (info.pt.x, info.pt.y);
+    if hwnd == 0 {
+        return false;
+    }
+    if !snap::is_candidate(
+        hwnd,
+        std::process::id(),
+        &hc.exclude_procs,
+        hc.exclude_maximized,
+        hc.exclude_tool_windows,
+    ) {
+        return false;
+    }
+    let mut rc = win::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if win::GetWindowRect(hwnd, &mut rc) == 0 {
+        return false;
+    }
+    let dpi = win::GetDpiForWindow(hwnd);
+    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+    let band = (42.0 * scale).round() as i32;
+    if y < rc.top || y > rc.top + band {
+        return false;
+    }
+    let lp = (((y as isize) & 0xFFFF) << 16) | ((x as isize) & 0xFFFF);
+    let mut ht: usize = 0;
+    let r = win::SendMessageTimeoutW(
+        hwnd,
+        win::WM_NCHITTEST,
+        0,
+        lp,
+        win::SMTO_ABORTIFHUNG,
+        30,
+        &mut ht,
+    );
+    if r == 0 || ht != win::HTCLIENT as usize {
+        return false;
+    }
+
+    // 开始自定义拖动：记录光标相对窗口左上角的偏移
+    let (mut off_x, mut off_y) = (x - rc.left, y - rc.top);
+    if win::IsZoomed(hwnd) != 0 {
+        // 最大化窗口：先还原，按比例把光标映射到还原后的窗口上（与系统拖标题栏一致）
+        let max_w = (rc.right - rc.left).max(1);
+        let max_h = (rc.bottom - rc.top).max(1);
+        win::ShowWindow(hwnd, win::SW_RESTORE);
+        let mut rc2 = win::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        if win::GetWindowRect(hwnd, &mut rc2) != 0 {
+            let rw = rc2.right - rc2.left;
+            let rh = rc2.bottom - rc2.top;
+            off_x = ((x - rc.left) as f64 * rw as f64 / max_w as f64) as i32;
+            off_y = ((y - rc.top) as f64 * rh as f64 / max_h as f64) as i32;
+            win::SetWindowPos(
+                hwnd,
+                0,
+                x - off_x,
+                y - off_y,
+                0,
+                0,
+                win::SWP_NOZORDER | win::SWP_NOACTIVATE | win::SWP_NOSIZE,
+            );
+        }
+    }
+    win::SetForegroundWindow(hwnd);
+    DRAG_HWND.store(hwnd, Ordering::Relaxed);
+    DRAG_OFF.store(pack(off_x, off_y), Ordering::Relaxed);
+    DRAG_START.store(pack(x, y), Ordering::Relaxed);
+    DRAG_MOVED.store(false, Ordering::Relaxed);
+    CUSTOM_DRAG.store(true, Ordering::Relaxed);
+    logln(&format!(
+        "[drag] tab-strip -> custom drag hwnd={hwnd:#x} class={} ({x},{y})",
+        snap::class_name(hwnd)
+    ));
+    true
+}
+
+/// 自定义拖动进行中：光标移动时把窗口挪到「光标 - 初始偏移」
+unsafe fn custom_drag_move(x: i32, y: i32) {
+    if !CUSTOM_DRAG.load(Ordering::Relaxed) {
+        return;
+    }
+    if !DRAG_MOVED.load(Ordering::Relaxed) {
+        let (sx, sy) = unpack(DRAG_START.load(Ordering::Relaxed));
+        if (x - sx).abs() + (y - sy).abs() < 4 {
+            return;
+        }
+        DRAG_MOVED.store(true, Ordering::Relaxed);
+    }
+    let hwnd = DRAG_HWND.load(Ordering::Relaxed);
+    if hwnd == 0 || win::IsWindow(hwnd) == 0 {
+        return;
+    }
+    let (ox, oy) = unpack(DRAG_OFF.load(Ordering::Relaxed));
+    win::SetWindowPos(
+        hwnd,
+        0,
+        x - ox,
+        y - oy,
+        0,
+        0,
+        win::SWP_NOZORDER | win::SWP_NOACTIVATE | win::SWP_NOSIZE,
+    );
+}
+
+/// 自定义拖动结束：没移动过（只是一次点击）就把点击补发给窗口
+unsafe fn custom_drag_end(x: i32, y: i32) {
+    if !CUSTOM_DRAG.swap(false, Ordering::Relaxed) {
+        return;
+    }
+    let moved = DRAG_MOVED.swap(false, Ordering::Relaxed);
+    DRAG_HWND.store(0, Ordering::Relaxed);
+    if moved {
+        logln(&format!("[drag] custom drag end ({x},{y})"));
+        return;
+    }
+    // 没移动：还原成一次普通左键点击（由 tick 分两拍补发 down/up，模拟真实点击的间隔；
+    // 钩子看到 SYNTH_UNTIL 期间的注入事件不再转换）
+    SYNTH_UNTIL.store(win::GetTickCount64() + 1500, Ordering::Relaxed);
+    SYNTH_AT.store(win::GetTickCount64() + 20, Ordering::Relaxed);
+    SYNTH_PENDING.store(1, Ordering::Relaxed);
+}
+
 unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM) -> win::LRESULT {
+    let mut swallow = false;
     if code >= 0 {
         let info = &*(lp as *const win::MSLLHOOKSTRUCT);
         match wp {
             win::WM_LBUTTONDOWN => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
                 MOUSE_DOWN.store(true, Ordering::Relaxed);
+                let hwnd = snap::root_from_point(info.pt.x, info.pt.y);
+                if try_tab_drag(hwnd, info) {
+                    swallow = true;
+                }
                 if VERBOSE.load(Ordering::Relaxed) {
                     logln(&format!("[hook] LDOWN ({},{})", info.pt.x, info.pt.y));
                 }
@@ -575,12 +794,14 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
             win::WM_LBUTTONUP => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
                 MOUSE_DOWN.store(false, Ordering::Relaxed);
+                custom_drag_end(info.pt.x, info.pt.y);
                 if VERBOSE.load(Ordering::Relaxed) {
                     logln(&format!("[hook] LUP ({},{})", info.pt.x, info.pt.y));
                 }
             }
             win::WM_MOUSEMOVE => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
+                custom_drag_move(info.pt.x, info.pt.y);
             }
             win::WM_RBUTTONDOWN => {
                 RMOUSE_DOWN.store(true, Ordering::Relaxed);
@@ -590,6 +811,9 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
             }
             _ => {}
         }
+    }
+    if swallow {
+        return 1;
     }
     win::CallNextHookEx(0, code, wp, lp)
 }
@@ -970,13 +1194,68 @@ fn watchdog_loop() {
             running = unsafe { win::GetLastError() } == 183;
             unsafe { win::CloseHandle(probe) };
         }
-        if !running {
+        let marker = config_path().with_file_name("zonekit.takeover");
+        if !running || marker.exists() {
             match Command::new(&exe).spawn() {
-                Ok(child) => logln(&format!("[watchdog] started zonekit pid={}", child.id())),
+                Ok(mut child) => {
+                    logln(&format!(
+                        "[watchdog] started zonekit pid={} takeover={}",
+                        child.id(),
+                        marker.exists()
+                    ));
+                    // 等子进程退出再继续（接管时子进程会结束旧实例并常驻，wait 阻塞在这里是期望行为）
+                    let _ = child.wait();
+                }
                 Err(e) => logln(&format!("[watchdog] spawn failed: {e}")),
             }
         }
         std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+/// 结束其它 zonekit.exe 进程（只用于升级接管；调用方应为更高权限实例）
+fn kill_other_instances() {
+    let self_pid = std::process::id();
+    unsafe {
+        let snap = win::CreateToolhelp32Snapshot(win::TH32CS_SNAPPROCESS, 0);
+        if snap == 0 || snap == -1isize {
+            return;
+        }
+        let mut pe: win::PROCESSENTRY32W = std::mem::zeroed();
+        pe.dwSize = std::mem::size_of::<win::PROCESSENTRY32W>() as u32;
+        // 先找自己的父进程（watchdog），不能把它也杀掉
+        let mut parent_pid = 0u32;
+        let mut ok = win::Process32FirstW(snap, &mut pe) != 0;
+        while ok {
+            if pe.th32ProcessID == self_pid {
+                parent_pid = pe.th32ParentProcessID;
+                break;
+            }
+            ok = win::Process32NextW(snap, &mut pe) != 0;
+        }
+        ok = win::Process32FirstW(snap, &mut pe) != 0;
+        while ok {
+            let name: String = {
+                let end = pe.szExeFile.iter().position(|&c| c == 0).unwrap_or(pe.szExeFile.len());
+                String::from_utf16_lossy(&pe.szExeFile[..end])
+            };
+            if name.eq_ignore_ascii_case("zonekit.exe")
+                && pe.th32ProcessID != self_pid
+                && pe.th32ProcessID != parent_pid
+            {
+                let h = win::OpenProcess(0x0001 /* PROCESS_TERMINATE */, 0, pe.th32ProcessID);
+                if h != 0 {
+                    let r = win::TerminateProcess(h, 0);
+                    win::CloseHandle(h);
+                    logln(&format!(
+                        "[zonekit] terminate old pid={} ok={}",
+                        pe.th32ProcessID, r
+                    ));
+                }
+            }
+            ok = win::Process32NextW(snap, &mut pe) != 0;
+        }
+        win::CloseHandle(snap);
     }
 }
 
@@ -1003,6 +1282,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "-v" || a == "--verbose") {
         VERBOSE.store(true, Ordering::Relaxed);
+    }
+    // 隐藏测试开关：允许注入的模拟输入也触发标签拖动转换（正常使用不需要）
+    if args.iter().any(|a| a == "--allow-injected") {
+        ALLOW_INJECTED.store(true, Ordering::Relaxed);
     }
     if args.iter().any(|a| a == "--watchdog") {
         watchdog_loop();
@@ -1130,12 +1413,45 @@ fn main() {
 
     // 单实例：DSH 退出会带走它启动的进程树，计划任务每分钟尝试拉起；
     // 已有实例在跑时这里直接退出，保证不会装两份钩子。
+    // 单实例：已有实例在跑时默认退出；同目录存在 zonekit.takeover 标记（升级替换）时，
+    // 结束旧实例、释放互斥量后接管。注意：busy 时 CreateMutexW 返回的是「打开已有对象」的句柄，
+    // 必须先 CloseHandle 再重试，否则对象一直被我们自己的句柄撑着，永远显示 busy。
     {
         let name = win::wide("Local\\zonekit_single_instance");
         let m = unsafe { win::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
-        if m != 0 && unsafe { win::GetLastError() } == 183 {
-            out!("[zonekit] another instance is running, exit");
-            return;
+        let busy = m != 0 && unsafe { win::GetLastError() } == 183;
+        if m == 0 {
+            out!("[zonekit] CreateMutexW failed");
+        }
+        if busy {
+            unsafe { win::CloseHandle(m) };
+            let marker = config_path().with_file_name("zonekit.takeover");
+            if !marker.exists() {
+                out!("[zonekit] another instance is running, exit");
+                return;
+            }
+            out!("[zonekit] takeover marker found -> terminating old instance(s)");
+            kill_other_instances();
+            let mut taken = false;
+            for _ in 0..50 {
+                let probe = unsafe { win::CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
+                let still = probe != 0 && unsafe { win::GetLastError() } == 183;
+                if probe != 0 && !still {
+                    // 成功持有：故意不关闭句柄，让互斥对象随本进程存活
+                    taken = true;
+                    break;
+                }
+                if probe != 0 {
+                    unsafe { win::CloseHandle(probe) };
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            let _ = std::fs::remove_file(&marker);
+            if !taken {
+                out!("[zonekit] takeover failed: old instance still running");
+                return;
+            }
+            out!("[zonekit] takeover ok");
         }
     }
 

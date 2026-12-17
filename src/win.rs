@@ -50,6 +50,7 @@ pub const WS_EX_TOPMOST: isize = 0x0000_0008;
 pub const WS_POPUP: UINT = 0x8000_0000;
 
 pub const SWP_NOZORDER: UINT = 0x0004;
+pub const SWP_NOSIZE: UINT = 0x0001;
 pub const SWP_NOACTIVATE: UINT = 0x0010;
 pub const SWP_ASYNCWINDOWPOS: UINT = 0x4000;
 pub const SW_HIDE: i32 = 0;
@@ -566,4 +567,64 @@ extern "system" {
         templ: isize,
     ) -> isize;
     pub fn GetCurrentThreadId() -> DWORD;
+}
+
+
+// ---------------- 进程枚举（升级接管用） ----------------
+
+pub const TH32CS_SNAPPROCESS: DWORD = 0x0000_0002;
+
+#[repr(C)]
+pub struct PROCESSENTRY32W {
+    pub dwSize: DWORD,
+    pub cntUsage: DWORD,
+    pub th32ProcessID: DWORD,
+    pub th32DefaultHeapID: usize,
+    pub th32ModuleID: DWORD,
+    pub cntThreads: DWORD,
+    pub th32ParentProcessID: DWORD,
+    pub pcPriClassBase: i32,
+    pub dwFlags: DWORD,
+    pub szExeFile: [WCHAR; 260],
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    pub fn CreateToolhelp32Snapshot(flags: DWORD, pid: DWORD) -> isize;
+    pub fn Process32FirstW(snap: isize, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn Process32NextW(snap: isize, entry: *mut PROCESSENTRY32W) -> BOOL;
+    pub fn TerminateProcess(h: isize, code: u32) -> BOOL;
+}
+
+
+// ---------------- 自绘标题栏 / 标签拖动转换 ----------------
+
+pub const WM_NCHITTEST: UINT = 0x0084;
+pub const WM_NCLBUTTONDOWN: UINT = 0x00A1;
+pub const HTCLIENT: isize = 1;
+pub const HTCAPTION: isize = 2;
+pub const SMTO_ABORTIFHUNG: UINT = 0x0002;
+pub const LLMHF_INJECTED: DWORD = 0x0000_0001;
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn SendMessageTimeoutW(
+        hwnd: HWND,
+        msg: UINT,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        flags: UINT,
+        timeout: UINT,
+        result: *mut usize,
+    ) -> LRESULT;
+    pub fn GetDpiForWindow(hwnd: HWND) -> UINT;
+}
+
+
+pub const MOUSEEVENTF_LEFTDOWN: DWORD = 0x0002;
+pub const MOUSEEVENTF_LEFTUP: DWORD = 0x0004;
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn mouse_event(flags: DWORD, dx: DWORD, dy: DWORD, data: DWORD, extra: usize);
 }
