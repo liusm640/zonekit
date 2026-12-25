@@ -355,26 +355,26 @@ impl App {
     }
 
     /// 让当前布局跟随某台显示器（物理范围或设备变了才重算 zones，并同步给键盘钩子）
-    /// 分区比例 0..1 映射到整块显示器（rcMonitor，含任务栏区域），0%-100% = 真全屏；
-    /// 画布也铺满整块显示器。`mon.work`（工作区）不再参与分区换算。
+    /// 分区比例 0..1 映射到显示器工作区（rcWork，不含任务栏）：0%-100% 分区贴到任务栏上沿，窗口不会被任务栏遮住。
+    /// 画布铺满整个工作区。
     fn apply_monitor(&mut self, m: &Monitor) {
-        if self.work == Some(m.full)
+        if self.work == Some(m.work)
             && self.cur_dev.as_deref() == Some(m.device.as_str())
             && !self.zones.is_empty()
         {
             return;
         }
-        self.work = Some(m.full);
+        self.work = Some(m.work);
         self.cur_dev = Some(m.device.clone());
         self.zones = zones::zones_px(
             self.cfg.zones_for(&m.device),
-            m.full,
+            m.work,
             self.cfg.canvas.gap,
             self.cfg.canvas.overlap_px,
         );
         if let Ok(mut hk) = hotkey_ctx().lock() {
             hk.zones = self.zones.clone();
-            hk.work = m.full;
+            hk.work = m.work;
         }
     }
 
@@ -674,8 +674,8 @@ impl App {
         self.hit = hit;
         let cfg = self.cfg.clone();
         let canvas = self.ensure_canvas();
-        // 画布铺满整块显示器（rcMonitor，含任务栏）
-        canvas.show(mon.full, &zs, hit, &cfg, mon.scale());
+        // 画布铺满工作区（rcWork，不含任务栏）
+        canvas.show(mon.work, &zs, hit, &cfg, mon.scale());
     }
 
     fn on_up(&mut self, x: i32, y: i32) {
@@ -1784,7 +1784,7 @@ fn main() {
         let y: i32 = args.get(pos + 2).and_then(|v| v.parse().ok()).unwrap_or(0);
         let mons = zones::monitors();
         if let Some(mon) = mons.first() {
-            let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.full, cfg.canvas.gap, cfg.canvas.overlap_px);
+            let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
             logln(&format!("pick ({x},{y}) huge_ratio={} radius={}",
                 cfg.canvas.huge_zone_ratio, cfg.canvas.huge_zone_center_radius));
             for (i, z) in zs.iter().enumerate() {
@@ -1813,7 +1813,7 @@ fn main() {
             return;
         }
         let mon = mons.first().unwrap().clone();
-        let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.full, cfg.canvas.gap, cfg.canvas.overlap_px);
+        let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
         let wr0 = snap::window_rect(hwnd);
         let vr0 = snap::visible_rect(hwnd);
         out!("[snap] before wr={wr0:?} vr={vr0:?}");
@@ -1856,7 +1856,7 @@ fn main() {
             mon.device, mon.full.l, mon.full.t, mon.full.r, mon.full.b,
             mon.work.l, mon.work.t, mon.work.r, mon.work.b, mon.dpi, mon.scale()
         );
-        let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.full, cfg.canvas.gap, cfg.canvas.overlap_px);
+        let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
         for (i, z) in zs.iter().enumerate() {
             out!("[selftest] zone {} = ({},{},{},{})", i + 1, z.l, z.t, z.r, z.b);
         }
@@ -1866,7 +1866,7 @@ fn main() {
         };
         out!("[selftest] font_loaded={} badge_show={}", canvas.font_loaded(), cfg.badge.show);
         let t0 = std::time::Instant::now();
-        canvas.warm(mon.full, &zs, &cfg, mon.scale());
+        canvas.warm(mon.work, &zs, &cfg, mon.scale());
         out!("[selftest] warm = {:?}", t0.elapsed());
         if let Some(pos) = args.iter().position(|a| a == "--dump") {
             if let Some(path) = args.get(pos + 1) {
@@ -1875,10 +1875,10 @@ fn main() {
             }
         }
         let t1 = std::time::Instant::now();
-        canvas.show(mon.full, &zs, Some(zs.len().saturating_sub(1)), &cfg, mon.scale());
+        canvas.show(mon.work, &zs, Some(zs.len().saturating_sub(1)), &cfg, mon.scale());
         out!("[selftest] first show = {:?}", t1.elapsed());
         let t2 = std::time::Instant::now();
-        canvas.show(mon.full, &zs, Some(0), &cfg, mon.scale());
+        canvas.show(mon.work, &zs, Some(0), &cfg, mon.scale());
         out!("[selftest] hit switch = {:?}", t2.elapsed());
         out!("[selftest] badge_draw_calls={}", canvas::badge_calls());
         std::thread::sleep(std::time::Duration::from_secs(secs));
@@ -1897,7 +1897,7 @@ fn main() {
                 m.full.l, m.full.t, m.full.r, m.full.b, m.dpi, m.scale()
             );
             let layout = cfg.zones_for(&m.device);
-            let zs = zones::zones_px(layout, m.full, cfg.canvas.gap, cfg.canvas.overlap_px);
+            let zs = zones::zones_px(layout, m.work, cfg.canvas.gap, cfg.canvas.overlap_px);
             for (i, z) in zs.iter().enumerate() {
                 out!(
                     "    zone {} {} rect=({},{},{},{}) {}x{}",

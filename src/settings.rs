@@ -177,10 +177,10 @@ fn handle(mut stream: TcpStream) {
             }
         }
         ("GET", "/api/screen") => {
-            // 当前主显示器物理尺寸（供设置页预览按真实屏幕比例绘制）
+            // 当前主显示器工作区尺寸（不含任务栏，供设置页预览按真实比例绘制）
             match crate::zones::monitors().first() {
                 Some(m) => {
-                    let j = format!("{{\"ok\":true,\"w\":{},\"h\":{}}}", m.full.w(), m.full.h());
+                    let j = format!("{{\"ok\":true,\"w\":{},\"h\":{}}}", m.work.w(), m.work.h());
                     respond(&mut stream, 200, "application/json", &j)
                 }
                 None => respond(&mut stream, 200, "application/json", "{\"ok\":false}"),

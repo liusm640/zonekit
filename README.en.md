@@ -4,11 +4,11 @@ Free-canvas window zones for Windows — written in Rust (raw Win32 FFI, tiny-sk
 
 ## Install
 
-**Installer (recommended)** — download `ZoneKit-Setup-0.3.7.exe` from [Releases](../../releases/latest) and run it.
+**Installer (recommended)** — download `ZoneKit-Setup-0.3.8.exe` from [Releases](../../releases/latest) and run it.
 It installs per-user into `%LOCALAPPDATA%\Programs\ZoneKit`, registers two scheduled tasks
 (`ZoneKit`: at logon, `--watchdog`; `ZoneKit-Watch`: every minute) and starts the app.
 
-**Portable zip** — unzip `ZoneKit-0.3.7-win-x64-portable.zip`, then in an **elevated PowerShell**:
+**Portable zip** — unzip `ZoneKit-0.3.8-win-x64-portable.zip`, then in an **elevated PowerShell**:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -23,11 +23,11 @@ Right-click the tray icon → **设置…（浏览器）** (or run `zonekit.exe 
 colors/opacity/border/radius, shadow, badge, behavior (excluded processes, fullscreen/maximized handling) and
 renderer backend; **保存并应用** backs up the old file to `config.toml.bak` and reloads immediately.
 
-## Canvas and zones span the whole monitor
+## Canvas and zones use the work area (taskbar excluded)
 
-Zones are relative 0..1 over the **entire monitor rectangle** (`rcMonitor`, including the taskbar strip) — a zone at
-0..1 snaps a window to the real full screen, not just the work area. The overlay canvas is sized to the whole monitor
-and raised to the top of the topmost band so it covers the taskbar too.
+Zones are relative 0..1 over the **monitor work area** (`rcWork`, above the taskbar) — a 0..1 zone snaps a window to
+the whole area above the taskbar; the taskbar is not counted in the zones, so a snapped window is never covered by
+the taskbar. The overlay canvas is sized to the work area as well.
 
 **Right-click again to close the canvas**: while the canvas is visible during a drag, pressing the trigger again (right
 button / Alt / Shift) hides the canvas and cancels snapping for that drag (releasing leaves the window where it is);

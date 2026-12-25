@@ -380,7 +380,7 @@ function svgEl(tag, attrs = {}) {
 function refreshPreview() {
   if (!cfg) return;
   const svg = $("#preview"); svg.textContent = "";
-  // 画布比例跟真实显示器一致（整块显示器，含任务栏区域）：W 固定 1000 便于字号，H 按屏幕比例
+  // 画布比例跟显示器工作区一致（不含任务栏）：W 固定 1000 便于字号，H 按工作区比例
   const W = 1000;
   const H = Math.max(100, Math.round(1000 * screenSize.h / Math.max(1, screenSize.w)));
   svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
