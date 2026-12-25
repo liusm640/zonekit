@@ -1,6 +1,6 @@
 [package]
 name = "zonekit"
-version = "0.3.3"
+version = "0.3.4"
 edition = "2021"
 description = "Free-canvas window zones with FancyZones-like snapping (Alt+drag) and Win+arrow hotkeys"
 

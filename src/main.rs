@@ -97,6 +97,8 @@ struct HookCfg {
     exclude_maximized: bool,
     exclude_tool_windows: bool,
     drag_threshold: i32,
+    /// 只要配置了触发键（含 right_click_too），标签条上的左键拖动就由我们接管成窗口拖动
+    intercept_tabs: bool,
 }
 
 static HOOK_CFG: OnceLock<std::sync::RwLock<HookCfg>> = OnceLock::new();
@@ -110,6 +112,7 @@ fn hook_cfg() -> &'static std::sync::RwLock<HookCfg> {
             exclude_maximized: false,
             exclude_tool_windows: false,
             drag_threshold: 3,
+            intercept_tabs: false,
         })
     })
 }
@@ -122,6 +125,7 @@ fn update_hook_cfg(cfg: &Config) {
         hc.exclude_maximized = cfg.behavior.disable_when_maximized;
         hc.exclude_tool_windows = cfg.behavior.exclude_tool_windows;
         hc.drag_threshold = cfg.behavior.drag_threshold;
+        hc.intercept_tabs = cfg.trigger.vk().is_some() || cfg.trigger.right_click_too;
     }
 }
 /// 自定义拖动（浏览器标签/自绘标题栏）：钩子线程直接移动窗口，不依赖应用自己的拖动逻辑
@@ -142,6 +146,10 @@ static RMB_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize
 static RMB_DRAGGING: AtomicBool = AtomicBool::new(false);
 /// 右键按下时是否落在可拖动区域（标题栏/标签条）：是则在按下时吞掉、抬起时补发右键点击
 static RMB_CANDIDATE: AtomicBool = AtomicBool::new(false);
+/// 左键按下落在浏览器标签条时记录（用于「左键拖标签 + 中途右键触发」接管）
+static LDOWN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+static LDOWN_POS: AtomicI64 = AtomicI64::new(0);
+static LDOWN_TAB: AtomicBool = AtomicBool::new(false);
 /// 合成点击的类型：1=左键 2=右键
 static SYNTH_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 static SYNTH_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -701,6 +709,36 @@ unsafe fn begin_custom_drag(hwnd: win::HWND, x: i32, y: i32) -> bool {
 /// 右键触发：按住右键拖动窗口（标题栏 HTCAPTION / 浏览器顶部标签条 HTCLIENT）。
 /// 按下时不拦截普通右键（不移动就是普通的右键菜单）；移动超过阈值且落点在标题栏/标签条，
 /// 才开始自定义拖动，并吞掉后续的鼠标移动与右键抬起，之后由 App 走正常的画布/吸附流程。
+/// (x,y) 是否落在窗口顶部「浏览器标签条」上（HTCLIENT 且位于顶部条带内）
+unsafe fn tab_strip_at(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    if !snap::is_candidate(
+        hwnd,
+        std::process::id(),
+        &hc.exclude_procs,
+        hc.exclude_maximized,
+        hc.exclude_tool_windows,
+    ) {
+        return false;
+    }
+    let mut rc = win::RECT { left: 0, top: 0, right: 0, bottom: 0 };
+    if win::GetWindowRect(hwnd, &mut rc) == 0 {
+        return false;
+    }
+    let dpi = win::GetDpiForWindow(hwnd);
+    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+    let band = (42.0 * scale).round() as i32;
+    if y < rc.top || y > rc.top + band {
+        return false;
+    }
+    let lp = (((y as isize) & 0xFFFF) << 16) | ((x as isize) & 0xFFFF);
+    let mut ht: usize = 0;
+    let r = win::SendMessageTimeoutW(hwnd, win::WM_NCHITTEST, 0, lp, win::SMTO_ABORTIFHUNG, 30, &mut ht);
+    r != 0 && ht == win::HTCLIENT as usize
+}
+
 /// (x,y) 是否落在窗口的「标题栏（HTCAPTION）」或「浏览器顶部标签条（HTCLIENT 顶部条带）」上
 unsafe fn in_drag_region(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool {
     if hwnd == 0 {
@@ -860,6 +898,36 @@ unsafe fn try_tab_drag(hwnd: win::HWND, info: &win::MSLLHOOKSTRUCT) -> bool {
 }
 
 /// 自定义拖动进行中：光标移动时把窗口挪到「光标 - 初始偏移」
+/// 左键按下在标签条后出现触发键（Alt/Shift/右键）：从最初的按下位置开始自定义拖动窗口
+unsafe fn start_tab_drag_from_ldown(x: i32, y: i32) -> bool {
+    let hwnd = LDOWN_HWND.load(Ordering::Relaxed);
+    let (sx, sy) = unpack(LDOWN_POS.load(Ordering::Relaxed));
+    if hwnd == 0 {
+        return false;
+    }
+    if !begin_custom_drag(hwnd, sx, sy) {
+        return false;
+    }
+    DRAG_MOVED.store(true, Ordering::Relaxed);
+    let (ox, oy) = unpack(DRAG_OFF.load(Ordering::Relaxed));
+    win::SetWindowPos(
+        hwnd,
+        0,
+        x - ox,
+        y - oy,
+        0,
+        0,
+        win::SWP_NOZORDER | win::SWP_NOACTIVATE | win::SWP_NOSIZE,
+    );
+    LDOWN_TAB.store(false, Ordering::Relaxed);
+    LDOWN_HWND.store(0, Ordering::Relaxed);
+    RMB_CANDIDATE.store(false, Ordering::Relaxed);
+    logln(&format!(
+        "[drag] tab strip press -> custom drag hwnd={hwnd:#x} ({sx},{sy})"
+    ));
+    true
+}
+
 unsafe fn custom_drag_move(x: i32, y: i32) {
     if !CUSTOM_DRAG.load(Ordering::Relaxed) {
         return;
@@ -914,9 +982,32 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
             win::WM_LBUTTONDOWN => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
                 MOUSE_DOWN.store(true, Ordering::Relaxed);
-                let hwnd = snap::root_from_point(info.pt.x, info.pt.y);
-                if try_tab_drag(hwnd, info) {
-                    swallow = true;
+                let injected = info.flags & win::LLMHF_INJECTED != 0;
+                let synth = injected && win::GetTickCount64() < SYNTH_UNTIL.load(Ordering::Relaxed);
+                LDOWN_TAB.store(false, Ordering::Relaxed);
+                LDOWN_HWND.store(0, Ordering::Relaxed);
+                if !synth {
+                    let hwnd = snap::root_from_point(info.pt.x, info.pt.y);
+                    let mut took = false;
+                    if try_tab_drag(hwnd, info) {
+                        swallow = true;
+                        took = true;
+                    }
+                    if !took {
+                        if let Some(lock) = HOOK_CFG.get() {
+                            if let Ok(hc) = lock.read() {
+                                if hc.intercept_tabs && tab_strip_at(hwnd, info.pt.x, info.pt.y, &hc) {
+                                    // 浏览器标签条：先把这次左键按下接管下来。
+                                    // 出现触发键 -> 窗口跟随光标拖动并吸附；没有触发键、开始拖动 -> 交还浏览器；
+                                    // 只是点击 -> 抬起时补发一次普通左键点击（切换标签）。
+                                    LDOWN_HWND.store(hwnd, Ordering::Relaxed);
+                                    LDOWN_POS.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
+                                    LDOWN_TAB.store(true, Ordering::Relaxed);
+                                    swallow = true;
+                                }
+                            }
+                        }
+                    }
                 }
                 if VERBOSE.load(Ordering::Relaxed) {
                     logln(&format!("[hook] LDOWN ({},{})", info.pt.x, info.pt.y));
@@ -925,21 +1016,40 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
             win::WM_LBUTTONUP => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
                 MOUSE_DOWN.store(false, Ordering::Relaxed);
+                let was_tab = LDOWN_TAB.swap(false, Ordering::Relaxed);
+                LDOWN_HWND.store(0, Ordering::Relaxed);
+                let had_custom = CUSTOM_DRAG.load(Ordering::Relaxed);
                 custom_drag_end(info.pt.x, info.pt.y);
+                if !had_custom && was_tab {
+                    // 只是点击标签（没有移动）：补发一次普通左键点击（切换标签）
+                    SYNTH_KIND.store(1, Ordering::Relaxed);
+                    SYNTH_UNTIL.store(win::GetTickCount64() + 1500, Ordering::Relaxed);
+                    SYNTH_AT.store(win::GetTickCount64() + 20, Ordering::Relaxed);
+                    SYNTH_PENDING.store(1, Ordering::Relaxed);
+                    swallow = true;
+                }
                 if VERBOSE.load(Ordering::Relaxed) {
                     logln(&format!("[hook] LUP ({},{})", info.pt.x, info.pt.y));
                 }
             }
             win::WM_MOUSEMOVE => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
-                if RMB_DRAGGING.load(Ordering::Relaxed) {
+                if RMB_DRAGGING.load(Ordering::Relaxed) || CUSTOM_DRAG.load(Ordering::Relaxed) {
                     custom_drag_move(info.pt.x, info.pt.y);
-                } else if CUSTOM_DRAG.load(Ordering::Relaxed) {
-                    custom_drag_move(info.pt.x, info.pt.y);
-                } else if RMOUSE_DOWN.load(Ordering::Relaxed)
-                    && !MOUSE_DOWN.load(Ordering::Relaxed)
-                {
-                    // 右键拖动的起始检测（不吞光标移动，光标要正常跟随）
+                } else if MOUSE_DOWN.load(Ordering::Relaxed) && LDOWN_TAB.load(Ordering::Relaxed) {
+                    // 左键按在标签条上并开始拖动：窗口由我们移动（光标跟随）。
+                    // 拖动过程中出现触发键（Alt/Shift/右键）→ 画布显示 + 松手吸附；没有触发键 → 就是普通移动窗口。
+                    let (sx, sy) = unpack(LDOWN_POS.load(Ordering::Relaxed));
+                    let threshold = HOOK_CFG
+                        .get()
+                        .and_then(|l| l.read().ok().map(|hc| hc.drag_threshold))
+                        .unwrap_or(3)
+                        .max(3);
+                    if (info.pt.x - sx).abs() + (info.pt.y - sy).abs() >= threshold {
+                        start_tab_drag_from_ldown(info.pt.x, info.pt.y);
+                    }
+                } else if RMOUSE_DOWN.load(Ordering::Relaxed) && !MOUSE_DOWN.load(Ordering::Relaxed) {
+                    // 右键先按下的拖动：落点在标题栏/标签条时开始自定义拖动
                     right_drag_maybe_start(
                         info.pt.x,
                         info.pt.y,
@@ -954,20 +1064,33 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                 let synth = injected && win::GetTickCount64() < SYNTH_UNTIL.load(Ordering::Relaxed);
                 RMB_CANDIDATE.store(false, Ordering::Relaxed);
                 if !synth {
-                    RMB_START.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
-                    let hwnd = snap::root_from_point(info.pt.x, info.pt.y);
-                    RMB_HWND.store(hwnd, Ordering::Relaxed);
-                    RMB_DRAGGING.store(false, Ordering::Relaxed);
-                    let cand = !(injected && !ALLOW_INJECTED.load(Ordering::Relaxed))
-                        && HOOK_CFG.get().map_or(false, |lock| {
-                            lock.read().map_or(false, |hc| {
-                                hc.right_ok && in_drag_region(hwnd, info.pt.x, info.pt.y, &hc)
-                            })
-                        });
-                    RMB_CANDIDATE.store(cand, Ordering::Relaxed);
-                    if cand {
-                        // 落在标题栏/标签条：先吞掉右键按下；若没拖动，抬起时补发右键点击
+                    let mut taken = false;
+                    // 左键已按在标签条上（我们接管中），这时按下右键（触发键）：
+                    // 直接开始自定义拖动窗口（Chrome 没收到左键按下，不会启动标签拖拽）。
+                    if MOUSE_DOWN.load(Ordering::Relaxed)
+                        && !(injected && !ALLOW_INJECTED.load(Ordering::Relaxed))
+                    {
+                        // 左键按住（拖标签/拖窗口）期间按下右键：只把它当触发键（RMOUSE_DOWN 已在上面置位），
+                        // 吞掉右键按下避免弹菜单；不要再走「右键单独拖动 / 右键点击补发」那条路。
                         swallow = true;
+                        taken = true;
+                    }
+                    if !taken {
+                        RMB_START.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
+                        let hwnd = snap::root_from_point(info.pt.x, info.pt.y);
+                        RMB_HWND.store(hwnd, Ordering::Relaxed);
+                        RMB_DRAGGING.store(false, Ordering::Relaxed);
+                        let cand = !(injected && !ALLOW_INJECTED.load(Ordering::Relaxed))
+                            && HOOK_CFG.get().map_or(false, |lock| {
+                                lock.read().map_or(false, |hc| {
+                                    hc.right_ok && in_drag_region(hwnd, info.pt.x, info.pt.y, &hc)
+                                })
+                            });
+                        RMB_CANDIDATE.store(cand, Ordering::Relaxed);
+                        if cand {
+                            // 落在标题栏/标签条：先吞掉右键按下；若没拖动，抬起时补发右键点击
+                            swallow = true;
+                        }
                     }
                 }
             }

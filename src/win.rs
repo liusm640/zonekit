@@ -63,6 +63,7 @@ pub const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 
 pub const VK_LBUTTON: i32 = 0x01;
 pub const VK_SHIFT: i32 = 0x10;
+pub const VK_ESCAPE: i32 = 0x1B;
 pub const VK_CONTROL: i32 = 0x11;
 pub const VK_MENU: i32 = 0x12;
 pub const VK_LWIN: i32 = 0x5B;
@@ -629,4 +630,10 @@ pub const MOUSEEVENTF_RIGHTUP: DWORD = 0x0010;
 #[link(name = "user32")]
 extern "system" {
     pub fn mouse_event(flags: DWORD, dx: DWORD, dy: DWORD, data: DWORD, extra: usize);
+}
+
+
+#[link(name = "user32")]
+extern "system" {
+    pub fn keybd_event(vk: u8, scan: u8, flags: u32, extra: usize);
 }
