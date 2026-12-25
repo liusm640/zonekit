@@ -623,6 +623,8 @@ extern "system" {
 
 pub const MOUSEEVENTF_LEFTDOWN: DWORD = 0x0002;
 pub const MOUSEEVENTF_LEFTUP: DWORD = 0x0004;
+pub const MOUSEEVENTF_RIGHTDOWN: DWORD = 0x0008;
+pub const MOUSEEVENTF_RIGHTUP: DWORD = 0x0010;
 
 #[link(name = "user32")]
 extern "system" {

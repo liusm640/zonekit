@@ -4,11 +4,11 @@ Free-canvas window zones for Windows — written in Rust (raw Win32 FFI, tiny-sk
 
 ## Install
 
-**Installer (recommended)** — download `ZoneKit-Setup-0.3.2.exe` from [Releases](../../releases/latest) and run it.
+**Installer (recommended)** — download `ZoneKit-Setup-0.3.3.exe` from [Releases](../../releases/latest) and run it.
 It installs per-user into `%LOCALAPPDATA%\Programs\ZoneKit`, registers two scheduled tasks
 (`ZoneKit`: at logon, `--watchdog`; `ZoneKit-Watch`: every minute) and starts the app.
 
-**Portable zip** — unzip `ZoneKit-0.3.2-win-x64-portable.zip`, then in an **elevated PowerShell**:
+**Portable zip** — unzip `ZoneKit-0.3.3-win-x64-portable.zip`, then in an **elevated PowerShell**:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -31,6 +31,10 @@ lands in the top strip (≈42px × DPI) of a window with `HTCLIENT` hit-test (a 
 press and moves the window itself (SetWindowPos follows the cursor); on release it snaps as usual.
 A press without movement replays a normal click so tab clicks still work; maximized windows are
 restored and follow proportionally; standard title bars (HTCAPTION) keep native dragging.
+
+**Right-button trigger works too** (`trigger.key = "right_click"` or `trigger.right_click_too = true`):
+hold the right button on the tab strip / title bar and drag to move + snap the window. A right press
+without movement replays a right click on release, so the tab context menu still opens (no menu while dragging).
 
 ## Usage
 
