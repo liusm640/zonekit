@@ -49,6 +49,8 @@ pub const WS_EX_NOACTIVATE: isize = 0x0800_0000;
 pub const WS_EX_TOPMOST: isize = 0x0000_0008;
 pub const WS_POPUP: UINT = 0x8000_0000;
 
+pub const HWND_TOPMOST: HWND = -1;
+pub const SWP_NOMOVE: UINT = 0x0002;
 pub const SWP_NOZORDER: UINT = 0x0004;
 pub const SWP_NOSIZE: UINT = 0x0001;
 pub const SWP_NOACTIVATE: UINT = 0x0010;

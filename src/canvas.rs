@@ -437,6 +437,7 @@ impl Canvas {
 
     /// 上屏：work/zones 不变则复用底图，只处理命中块。
     pub fn show(&mut self, work: Rect, zones: &[Rect], hit: Option<usize>, cfg: &Config, scale: f64) {
+        let mut raised = false;
         self.scale = scale.clamp(0.75, 3.0);
         if work.w() <= 0 || work.h() <= 0 {
             self.hide();
@@ -493,6 +494,21 @@ impl Canvas {
             self.visible = true;
         }
         self.blit(work);
+        if !raised {
+            // 画布要盖在任务栏之上：置顶层顶部（只移动 z-order，不改位置/尺寸/激活状态）
+            unsafe {
+                win::SetWindowPos(
+                    self.hwnd,
+                    win::HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    win::SWP_NOMOVE | win::SWP_NOSIZE | win::SWP_NOACTIVATE,
+                );
+            }
+            raised = true;
+        }
         self.last_hit = hit;
         self.last_blit = Some(Instant::now());
     }

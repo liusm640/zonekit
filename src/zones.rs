@@ -101,10 +101,10 @@ pub fn monitor_at(ms: &[Monitor], x: i32, y: i32) -> Option<&Monitor> {
     if let Some(m) = ms.iter().find(|m| m.hmon == hmon) {
         return Some(m);
     }
-    // 回退：包含该点的工作区，取面积最小者
+    // 回退：包含该点的显示器物理范围，取面积最小者
     ms.iter()
-        .filter(|m| x >= m.work.l && x < m.work.r && y >= m.work.t && y < m.work.b)
-        .min_by_key(|m| m.work.area())
+        .filter(|m| x >= m.full.l && x < m.full.r && y >= m.full.t && y < m.full.b)
+        .min_by_key(|m| m.full.area())
         .or_else(|| ms.first())
 }
 

@@ -75,6 +75,14 @@ struct App {
     rect0: Option<Rect>,
     armed_at: Option<Instant>,
     last_trigger_seen: Option<Instant>,
+    /// 拖动中触发键的上一次状态（用于检测按下边沿：按一次开画布，再按一次关画布）
+    trig_prev: bool,
+    /// 本次拖动中已被触发键关掉画布（关闭状态下不吸附）
+    trig_disarmed: bool,
+    /// 全局触发键上一次状态（用于右键关闭「预览」状态的画布）
+    trig_prev_any: bool,
+    /// 拖动中右键的上一次状态（右键按下边沿：二次右键关闭画布）
+    rmb_prev: bool,
     hit: Option<usize>,
     trigger: Trigger,
     pause_until: Option<Instant>,
@@ -340,25 +348,27 @@ impl App {
         }
     }
 
-    /// 让当前布局跟随某台显示器（work 或设备变了才重算 zones，并同步给键盘钩子）
+    /// 让当前布局跟随某台显示器（物理范围或设备变了才重算 zones，并同步给键盘钩子）
+    /// 分区比例 0..1 映射到整块显示器（rcMonitor，含任务栏区域），0%-100% = 真全屏；
+    /// 画布也铺满整块显示器。`mon.work`（工作区）不再参与分区换算。
     fn apply_monitor(&mut self, m: &Monitor) {
-        if self.work == Some(m.work)
+        if self.work == Some(m.full)
             && self.cur_dev.as_deref() == Some(m.device.as_str())
             && !self.zones.is_empty()
         {
             return;
         }
-        self.work = Some(m.work);
+        self.work = Some(m.full);
         self.cur_dev = Some(m.device.clone());
         self.zones = zones::zones_px(
             self.cfg.zones_for(&m.device),
-            m.work,
+            m.full,
             self.cfg.canvas.gap,
             self.cfg.canvas.overlap_px,
         );
         if let Ok(mut hk) = hotkey_ctx().lock() {
             hk.zones = self.zones.clone();
-            hk.work = m.work;
+            hk.work = m.full;
         }
     }
 
@@ -513,7 +523,16 @@ impl App {
             }
             set_trigger_seen(self, trig);
         }
-        if trig {
+        // 右键 / 触发键再次按下：关闭「预览」状态（托盘/设置页预览 3 秒）的画布
+        if trig && !self.trig_prev_any && self.preview_until.is_some() {
+            if let Some(c) = self.canvas.as_mut() {
+                c.hide();
+            }
+            self.preview_until = None;
+            logln("[app] preview canvas closed by trigger");
+        }
+        self.trig_prev_any = trig;
+        if trig && !self.trig_disarmed {
             self.last_trigger_seen = Some(Instant::now());
         }
 
@@ -550,6 +569,9 @@ impl App {
         self.dragging = false;
         self.hit = None;
         self.armed_at = None;
+        self.trig_prev = false;
+        self.trig_disarmed = false;
+        self.rmb_prev = false;
         self.hwnd = snap::root_from_point(x, y);
         self.rect0 = snap::window_rect(self.hwnd);
         if !snap::is_candidate(
@@ -608,8 +630,27 @@ impl App {
         if !self.dragging {
             return;
         }
-        if self.trigger_down() {
-            self.armed_at = Some(Instant::now());
+        // 触发键 / 右键按下边沿：第一次按下 → 武装并显示画布；
+        // 再按一次（第二次右键点击 / 再次按触发键）→ 关闭画布，本次拖动不再吸附
+        let rmb = RMOUSE_DOWN.load(Ordering::Relaxed);
+        let rmb_rising = rmb && !self.rmb_prev;
+        self.rmb_prev = rmb;
+        let trig_now = self.trigger_down();
+        let trig_rising = trig_now && !self.trig_prev;
+        self.trig_prev = trig_now;
+        if rmb_rising || trig_rising {
+            if self.armed_at.is_some() {
+                self.armed_at = None;
+                self.trig_disarmed = true;
+                if let Some(c) = self.canvas.as_mut() {
+                    c.hide();
+                }
+                logln("[drag] trigger pressed again -> canvas closed");
+            } else {
+                self.armed_at = Some(Instant::now());
+                self.trig_disarmed = false;
+                logln("[drag] trigger armed canvas");
+            }
         }
         if self.armed_at.is_none() {
             // 从未激活：不显示（Alt 一直没按）
@@ -618,7 +659,7 @@ impl App {
             }
             return;
         }
-        // 鼠标所在显示器 → zones（按 work 缓存，避免每帧重算）
+        // 鼠标所在显示器 → zones（按物理范围缓存，避免每帧重算）
         let mon = zones::monitor_at(&self.monitors, x, y).cloned();
         let Some(mon) = mon else { return };
         self.apply_monitor(&mon);
@@ -627,15 +668,17 @@ impl App {
         self.hit = hit;
         let cfg = self.cfg.clone();
         let canvas = self.ensure_canvas();
-        canvas.show(mon.work, &zs, hit, &cfg, mon.scale());
+        // 画布铺满整块显示器（rcMonitor，含任务栏）
+        canvas.show(mon.full, &zs, hit, &cfg, mon.scale());
     }
 
     fn on_up(&mut self, x: i32, y: i32) {
         let was_drag = self.dragging;
-        let armed = self.armed_at.is_some()
-            || self
-                .last_trigger_seen
-                .map_or(false, |t| t.elapsed() < Duration::from_millis(1500));
+        let armed = !self.trig_disarmed
+            && (self.armed_at.is_some()
+                || self
+                    .last_trigger_seen
+                    .map_or(false, |t| t.elapsed() < Duration::from_millis(1500)));
         if let Some(c) = self.canvas.as_mut() {
             c.hide();
         }
@@ -677,6 +720,9 @@ impl App {
         self.rect0 = None;
         self.hit = None;
         self.armed_at = None;
+        self.trig_prev = false;
+        self.trig_disarmed = false;
+        self.rmb_prev = false;
     }
 }
 
@@ -1562,6 +1608,10 @@ fn monitors_sig(ms: &[zones::Monitor]) -> u64 {
         m.work.t.hash(&mut h);
         m.work.r.hash(&mut h);
         m.work.b.hash(&mut h);
+        m.full.l.hash(&mut h);
+        m.full.t.hash(&mut h);
+        m.full.r.hash(&mut h);
+        m.full.b.hash(&mut h);
         m.dpi.hash(&mut h);
     }
     h.finish()
@@ -1728,7 +1778,7 @@ fn main() {
         let y: i32 = args.get(pos + 2).and_then(|v| v.parse().ok()).unwrap_or(0);
         let mons = zones::monitors();
         if let Some(mon) = mons.first() {
-            let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
+            let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.full, cfg.canvas.gap, cfg.canvas.overlap_px);
             logln(&format!("pick ({x},{y}) huge_ratio={} radius={}",
                 cfg.canvas.huge_zone_ratio, cfg.canvas.huge_zone_center_radius));
             for (i, z) in zs.iter().enumerate() {
@@ -1765,10 +1815,11 @@ fn main() {
             return;
         };
         out!(
-            "[selftest] {} work=({},{},{},{}) dpi={} scale={:.2}",
-            mon.device, mon.work.l, mon.work.t, mon.work.r, mon.work.b, mon.dpi, mon.scale()
+            "[selftest] {} full=({},{},{},{}) work=({},{},{},{}) dpi={} scale={:.2}",
+            mon.device, mon.full.l, mon.full.t, mon.full.r, mon.full.b,
+            mon.work.l, mon.work.t, mon.work.r, mon.work.b, mon.dpi, mon.scale()
         );
-        let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.work, cfg.canvas.gap, cfg.canvas.overlap_px);
+        let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.full, cfg.canvas.gap, cfg.canvas.overlap_px);
         for (i, z) in zs.iter().enumerate() {
             out!("[selftest] zone {} = ({},{},{},{})", i + 1, z.l, z.t, z.r, z.b);
         }
@@ -1778,7 +1829,7 @@ fn main() {
         };
         out!("[selftest] font_loaded={} badge_show={}", canvas.font_loaded(), cfg.badge.show);
         let t0 = std::time::Instant::now();
-        canvas.warm(mon.work, &zs, &cfg, mon.scale());
+        canvas.warm(mon.full, &zs, &cfg, mon.scale());
         out!("[selftest] warm = {:?}", t0.elapsed());
         if let Some(pos) = args.iter().position(|a| a == "--dump") {
             if let Some(path) = args.get(pos + 1) {
@@ -1787,10 +1838,10 @@ fn main() {
             }
         }
         let t1 = std::time::Instant::now();
-        canvas.show(mon.work, &zs, Some(zs.len().saturating_sub(1)), &cfg, mon.scale());
+        canvas.show(mon.full, &zs, Some(zs.len().saturating_sub(1)), &cfg, mon.scale());
         out!("[selftest] first show = {:?}", t1.elapsed());
         let t2 = std::time::Instant::now();
-        canvas.show(mon.work, &zs, Some(0), &cfg, mon.scale());
+        canvas.show(mon.full, &zs, Some(0), &cfg, mon.scale());
         out!("[selftest] hit switch = {:?}", t2.elapsed());
         out!("[selftest] badge_draw_calls={}", canvas::badge_calls());
         std::thread::sleep(std::time::Duration::from_secs(secs));
@@ -1809,7 +1860,7 @@ fn main() {
                 m.full.l, m.full.t, m.full.r, m.full.b, m.dpi, m.scale()
             );
             let layout = cfg.zones_for(&m.device);
-            let zs = zones::zones_px(layout, m.work, cfg.canvas.gap, cfg.canvas.overlap_px);
+            let zs = zones::zones_px(layout, m.full, cfg.canvas.gap, cfg.canvas.overlap_px);
             for (i, z) in zs.iter().enumerate() {
                 out!(
                     "    zone {} {} rect=({},{},{},{}) {}x{}",
@@ -1883,6 +1934,10 @@ fn main() {
         rect0: None,
         armed_at: None,
         last_trigger_seen: None,
+        trig_prev: false,
+        trig_disarmed: false,
+        trig_prev_any: false,
+        rmb_prev: false,
         hit: None,
         pause_until: None,
         preview_until: None,
