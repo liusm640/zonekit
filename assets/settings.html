@@ -264,6 +264,7 @@ const SECTIONS = {
   ],
   behavior: [
     { path: "behavior.drag_threshold", label: "拖动阈值 (px)", type: "number", step: 1, min: 1, max: 64 },
+    { path: "behavior.tab_handover_px", label: "标签条拖动交还阈值 (px，小于算点击)", type: "number", step: 1, min: 2, max: 64 },
     { path: "behavior.redraw_debounce_ms", label: "重绘去抖 (ms)", type: "number", step: 5, min: 0, max: 500 },
     { path: "behavior.disable_when_fullscreen", label: "目标窗口全屏时不接管", type: "checkbox" },
     { path: "behavior.disable_when_maximized", label: "目标窗口最大化时不接管", type: "checkbox" },

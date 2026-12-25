@@ -4,11 +4,11 @@ Free-canvas window zones for Windows — written in Rust (raw Win32 FFI, tiny-sk
 
 ## Install
 
-**Installer (recommended)** — download `ZoneKit-Setup-0.3.9.exe` from [Releases](../../releases/latest) and run it.
+**Installer (recommended)** — download `ZoneKit-Setup-0.3.10.exe` from [Releases](../../releases/latest) and run it.
 It installs per-user into `%LOCALAPPDATA%\Programs\ZoneKit`, registers two scheduled tasks
 (`ZoneKit`: at logon, `--watchdog`; `ZoneKit-Watch`: every minute) and starts the app.
 
-**Portable zip** — unzip `ZoneKit-0.3.9-win-x64-portable.zip`, then in an **elevated PowerShell**:
+**Portable zip** — unzip `ZoneKit-0.3.10-win-x64-portable.zip`, then in an **elevated PowerShell**:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1

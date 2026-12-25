@@ -106,6 +106,7 @@ struct HookCfg {
     exclude_maximized: bool,
     exclude_tool_windows: bool,
     drag_threshold: i32,
+    tab_handover_px: i32,
     /// 只要配置了触发键（含 right_click_too），标签条上的左键拖动就由我们接管成窗口拖动
     intercept_tabs: bool,
 }
@@ -121,6 +122,7 @@ fn hook_cfg() -> &'static std::sync::RwLock<HookCfg> {
             exclude_maximized: false,
             exclude_tool_windows: false,
             drag_threshold: 3,
+            tab_handover_px: 10,
             intercept_tabs: false,
         })
     })
@@ -134,6 +136,7 @@ fn update_hook_cfg(cfg: &Config) {
         hc.exclude_maximized = cfg.behavior.disable_when_maximized;
         hc.exclude_tool_windows = cfg.behavior.exclude_tool_windows;
         hc.drag_threshold = cfg.behavior.drag_threshold;
+        hc.tab_handover_px = cfg.behavior.tab_handover_px;
         hc.intercept_tabs = cfg.trigger.vk().is_some() || cfg.trigger.right_click_too;
     }
 }
@@ -1173,20 +1176,28 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                     //   有触发键（Alt/Shift/右键）→ 窗口由我们移动（光标跟随），画布显示 + 松手吸附；
                     //   没有触发键 → 交还浏览器做原生标签拖拽（排序 / 撕出窗口）。
                     let (sx, sy) = unpack(LDOWN_POS.load(Ordering::Relaxed));
-                    let (threshold, trig) = HOOK_CFG
+                    let moved = (info.pt.x - sx).abs() + (info.pt.y - sy).abs();
+                    let (drag_th, handover_th, trig) = HOOK_CFG
                         .get()
                         .and_then(|l| {
                             l.read().ok().map(|hc| {
-                                (hc.drag_threshold.max(3), cfg_trigger_active(&hc))
+                                (
+                                    hc.drag_threshold.max(3),
+                                    hc.tab_handover_px.max(4),
+                                    cfg_trigger_active(&hc),
+                                )
                             })
                         })
-                        .unwrap_or((3, false));
-                    if (info.pt.x - sx).abs() + (info.pt.y - sy).abs() >= threshold {
-                        if trig {
+                        .unwrap_or((3, 10, false));
+                    if trig {
+                        // 触发键（Alt/Shift/右键）在场：移动一点就开始窗口拖动
+                        if moved >= drag_th {
                             start_tab_drag_from_ldown(info.pt.x, info.pt.y);
-                        } else {
-                            handover_to_browser();
                         }
+                    } else if moved >= handover_th {
+                        // 没按触发键：只有明显拖动（超过 tab_handover_px）才把按下交还浏览器做原生标签拖拽；
+                        // 小于这个距离的抖动/点击不交还，松手时按「点击标签」补发点击（不会误触发拖动）
+                        handover_to_browser();
                     }
                 } else if MOUSE_DOWN.load(Ordering::Relaxed) && HANDED.load(Ordering::Relaxed) {
                     // 已交还浏览器做标签拖拽；这时出现触发键 → Esc 取消浏览器拖拽并接管成窗口拖动

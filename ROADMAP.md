@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.3.9）
+# zonekit 路线图 / 状态（v0.3.10）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -59,6 +59,10 @@
 - [x] 有新版本 → 下载便携包 zip → `tar.exe` 解出 `zonekit.exe` → 隐藏 PowerShell 脚本改名替换 exe + `zonekit.takeover` + 拉起新实例 + `--watchdog`（`%LOCALAPPDATA%\zonekit\update\update.log` 记录）
 - [x] 设置页新增「更新」卡片：自动更新开关（默认开）+ 检查间隔（1..168 小时）；`--update-check` 手动检查；`--update-apply <zip_url> <ver>` 测试用
 - [x] 单测 11 项（新增版本比较、默认开关）
+
+## 已完成（0.3.10）
+- [x] **修「点击浏览器标签误触发一次拖动」**：无触发键时，标签条左键移动原本超过 `drag_threshold`(3px) 就交还浏览器做原生标签拖拽，手抖 3px 的点击也会被 Chrome 当成拖动；新增 `behavior.tab_handover_px`（默认 10px），小于它算点击（松手补发点击切换标签），超过才交还浏览器
+- [x] 设置页「行为」新增「标签条拖动交还阈值 (px)」；`drag_threshold` 仍用于触发键拖动/窗口拖动
 
 ## 待办
 - [ ] 吸附动画 / 拖动中的更平滑反馈。

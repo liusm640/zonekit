@@ -240,6 +240,9 @@ pub struct BehaviorCfg {
     pub disable_when_maximized: bool,
     /// 是否把 WS_EX_TOOLWINDOW 的窗口也排除（企业微信等自定义主窗可能被误杀，默认 false）
     pub exclude_tool_windows: bool,
+    /// 标签条上按左键后，移动超过多少像素才把拖拽交还浏览器做原生标签拖拽；
+    /// 小于这个距离按「点击标签」处理（避免点击标签时手抖误触发拖动）
+    pub tab_handover_px: i32,
 }
 
 impl Default for BehaviorCfg {
@@ -256,6 +259,7 @@ impl Default for BehaviorCfg {
             disable_when_fullscreen: true,
             disable_when_maximized: false,
             exclude_tool_windows: false,
+            tab_handover_px: 10,
         }
     }
 }
@@ -408,6 +412,7 @@ pub fn sanitize(cfg: &mut Config) {
     cfg.badge.active_font_size = cfg.badge.active_font_size.clamp(6.0, 90.0);
     cfg.behavior.redraw_debounce_ms = cfg.behavior.redraw_debounce_ms.min(500);
     cfg.behavior.drag_threshold = cfg.behavior.drag_threshold.clamp(1, 64);
+    cfg.behavior.tab_handover_px = cfg.behavior.tab_handover_px.clamp(2, 64);
     cfg.update.check_interval_hours = cfg.update.check_interval_hours.clamp(1, 168);
 }
 

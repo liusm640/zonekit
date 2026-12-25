@@ -49,6 +49,7 @@ vertical = false          # Win+上/下：交给系统（最大化/还原）；t
 
 [behavior]
 drag_threshold = 3          # 拖动超过多少像素才算开始拖
+tab_handover_px = 10        # 标签条上按左键后移动超过多少像素才交还浏览器（小于它算点击，不会误触发拖动）
 redraw_debounce_ms = 60     # 命中变化合并刷新的最小间隔
 disable_when_fullscreen = true   # 目标窗口全屏时整段不接管
 disable_when_maximized = false   # 目标窗口最大化时是否不接管（最大化窗口拖动=还原，建议 false）
