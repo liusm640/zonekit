@@ -89,8 +89,32 @@ pub fn snap_to(hwnd: win::HWND, zone: Rect) -> bool {
 
     // 第一枪：同步设置（ASYNC 会让校验来不及）
     let ok = unsafe { win::SetWindowPos(hwnd, 0, x, y, w, h, flags) };
-    if ok != 0 && fits(hwnd) {
-        return true;
+    if ok != 0 {
+        // 对齐到 2px 内就算成功；若还差 1-2px（系统对自己画的边框/最高尺寸有取整），
+        // 按实测可见边框的偏差再微调一次，尽量做到 0 缝隙（0..100% 分区贴满屏幕）。
+        if let Some(v) = visible_rect(hwnd) {
+            let dl = zone.l - v.l;
+            let dt = zone.t - v.t;
+            let dr = zone.r - v.r;
+            let db = zone.b - v.b;
+            if dl == 0 && dt == 0 && dr == 0 && db == 0 {
+                return true;
+            }
+            if dl.abs() <= 2 && dt.abs() <= 2 && dr.abs() <= 2 && db.abs() <= 2 {
+                unsafe {
+                    win::SetWindowPos(
+                        hwnd,
+                        0,
+                        x - dl,
+                        y - dt,
+                        w + dr - dl,
+                        h + db - dt,
+                        flags,
+                    );
+                }
+                return true;
+            }
+        }
     }
 
     // 有些 IM/自绘窗口会按自己的锚点改回去：先只改尺寸，再改位置，两枪落地

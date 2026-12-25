@@ -341,8 +341,14 @@ impl App {
         if let (Some(work), zs) = (self.work, self.zones.clone()) {
             let cfg = self.cfg.clone();
             let scale = self.scale_hint();
+            // 预览高亮面积最大的分区（通常就是 0..1 的 full 分区）：整块画布铺满屏幕可见
+            let idx = zs
+                .iter()
+                .enumerate()
+                .max_by_key(|(_, z)| z.area())
+                .map(|(i, _)| i);
             let canvas = self.ensure_canvas();
-            canvas.show(work, &zs, Some(0), &cfg, scale);
+            canvas.show(work, &zs, idx, &cfg, scale);
             self.preview_until = Some(Instant::now() + Duration::from_secs(3));
             logln("[app] preview canvas 3s");
         }
@@ -1788,6 +1794,37 @@ fn main() {
             }
             let idx = zones::pick_nearest(&zs, x, y, cfg.canvas.huge_zone_ratio, cfg.canvas.huge_zone_center_radius);
             logln(&format!("=> picked zone {:?}", idx.map(|i| i + 1)));
+        }
+        return;
+    }
+
+    if let Some(pos) = args.iter().position(|a| a == "--snap") {
+        // 诊断：--snap <hwnd> <zone 1-based> 把指定窗口吸附到当前显示器该分区并打印前后矩形
+        let h_s = args.get(pos + 1).cloned().unwrap_or_default();
+        let hwnd: isize = if let Some(x) = h_s.strip_prefix("0x") {
+            isize::from_str_radix(x, 16).unwrap_or(0)
+        } else {
+            h_s.parse().unwrap_or(0)
+        };
+        let zi: usize = args.get(pos + 2).and_then(|v| v.parse().ok()).unwrap_or(1);
+        let mons = zones::monitors();
+        if hwnd == 0 || mons.is_empty() {
+            out!("[snap] bad args hwnd={hwnd}");
+            return;
+        }
+        let mon = mons.first().unwrap().clone();
+        let zs = zones::zones_px(cfg.zones_for(&mon.device), mon.full, cfg.canvas.gap, cfg.canvas.overlap_px);
+        let wr0 = snap::window_rect(hwnd);
+        let vr0 = snap::visible_rect(hwnd);
+        out!("[snap] before wr={wr0:?} vr={vr0:?}");
+        if let Some(z) = zs.get(zi.saturating_sub(1)).copied() {
+            out!("[snap] zone {zi} rect=({},{},{},{}) {}x{}", z.l, z.t, z.r, z.b, z.w(), z.h());
+            let ok = snap::snap_to(hwnd, z);
+            let wr1 = snap::window_rect(hwnd);
+            let vr1 = snap::visible_rect(hwnd);
+            out!("[snap] ok={ok} after wr={wr1:?} vr={vr1:?}");
+        } else {
+            out!("[snap] no zone {zi}");
         }
         return;
     }

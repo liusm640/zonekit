@@ -4,11 +4,11 @@ Free-canvas window zones for Windows — written in Rust (raw Win32 FFI, tiny-sk
 
 ## Install
 
-**Installer (recommended)** — download `ZoneKit-Setup-0.3.6.exe` from [Releases](../../releases/latest) and run it.
+**Installer (recommended)** — download `ZoneKit-Setup-0.3.7.exe` from [Releases](../../releases/latest) and run it.
 It installs per-user into `%LOCALAPPDATA%\Programs\ZoneKit`, registers two scheduled tasks
 (`ZoneKit`: at logon, `--watchdog`; `ZoneKit-Watch`: every minute) and starts the app.
 
-**Portable zip** — unzip `ZoneKit-0.3.6-win-x64-portable.zip`, then in an **elevated PowerShell**:
+**Portable zip** — unzip `ZoneKit-0.3.7-win-x64-portable.zip`, then in an **elevated PowerShell**:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -32,6 +32,14 @@ and raised to the top of the topmost band so it covers the taskbar too.
 **Right-click again to close the canvas**: while the canvas is visible during a drag, pressing the trigger again (right
 button / Alt / Shift) hides the canvas and cancels snapping for that drag (releasing leaves the window where it is);
 pressing once more shows it again. A right click also dismisses the 3-second preview canvas.
+
+## Settings preview / snap exactness
+
+- The settings page live preview now uses the **real monitor aspect** (`/api/screen`) and draws each zone's fill
+  edge-to-edge with the border inset half a stroke, so a 0..1 zone fills the preview with no 1px gap and adjacent
+  zones overlap instead of leaving seams.
+- "预览画布" highlights the largest zone (usually the 0..1 full zone), so the desktop preview lights up the whole screen.
+- `snap_to` nudges once more when the result is within 2px, closing 1-2px slivers at the screen edge.
 
 ## Browser tabs / custom title bars
 

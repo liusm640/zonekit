@@ -176,6 +176,16 @@ fn handle(mut stream: TcpStream) {
                 Err(e) => respond(&mut stream, 500, "application/json", &err_json(&e.to_string())),
             }
         }
+        ("GET", "/api/screen") => {
+            // 当前主显示器物理尺寸（供设置页预览按真实屏幕比例绘制）
+            match crate::zones::monitors().first() {
+                Some(m) => {
+                    let j = format!("{{\"ok\":true,\"w\":{},\"h\":{}}}", m.full.w(), m.full.h());
+                    respond(&mut stream, 200, "application/json", &j)
+                }
+                None => respond(&mut stream, 200, "application/json", "{\"ok\":false}"),
+            }
+        }
         ("GET", "/api/status") => {
             let cfg = Config::load(&crate::config_path());
             let j = format!(

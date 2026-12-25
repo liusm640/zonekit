@@ -177,6 +177,7 @@
 "use strict";
 let cfg = null;
 let hoverZone = -1;
+let screenSize = { w: 1000, h: 600 };
 
 const $ = (s, r = document) => r.querySelector(s);
 const el = (tag, attrs = {}, ...kids) => {
@@ -379,7 +380,10 @@ function svgEl(tag, attrs = {}) {
 function refreshPreview() {
   if (!cfg) return;
   const svg = $("#preview"); svg.textContent = "";
-  const W = 1000, H = 600;
+  // 画布比例跟真实显示器一致（整块显示器，含任务栏区域）：W 固定 1000 便于字号，H 按屏幕比例
+  const W = 1000;
+  const H = Math.max(100, Math.round(1000 * screenSize.h / Math.max(1, screenSize.w)));
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
   const fc = parseColor(cfg.canvas.fill_color) || { r: 59, g: 130, b: 246, a: 255 };
   const bc = parseColor(cfg.canvas.active_fill_color) || { r: 34, g: 197, b: 94, a: 255 };
   const bg = svgEl("rect", { x: 0, y: 0, width: W, height: H, fill: "#10141b" });
@@ -388,14 +392,26 @@ function refreshPreview() {
     const x = z.x * W, y = z.y * H, w = z.w * W, h = z.h * H;
     const active = i === hoverZone;
     const c = active ? bc : fc;
+    const sw = active ? 2.5 : 1.2;
+    // 填充：严格铺满分区（0..1 = 整个画布），不内缩不留缝
     const rect = svgEl("rect", {
-      x: x + 1, y: y + 1, width: Math.max(0, w - 2), height: Math.max(0, h - 2),
+      x, y, width: Math.max(0, w), height: Math.max(0, h),
       rx: cfg.canvas.radius || 0,
       fill: `rgba(${c.r},${c.g},${c.b},${active ? Math.max(0.25, cfg.canvas.active_opacity) : Math.max(0.12, cfg.canvas.opacity)})`,
-      stroke: active ? cfg.canvas.active_border_color : cfg.canvas.border_color,
-      "stroke-width": active ? 2.5 : 1.2,
     });
     svg.append(rect);
+    // 边框：往内收半个线宽，贴分区边缘内侧，不产生缝隙
+    if (sw > 0) {
+      const st = svgEl("rect", {
+        x: x + sw / 2, y: y + sw / 2,
+        width: Math.max(0, w - sw), height: Math.max(0, h - sw),
+        rx: Math.max(0, (cfg.canvas.radius || 0) - sw / 2),
+        fill: "none",
+        stroke: active ? cfg.canvas.active_border_color : cfg.canvas.border_color,
+        "stroke-width": sw,
+      });
+      svg.append(st);
+    }
     const t = svgEl("text", {
       x: x + w / 2, y: y + h / 2 + 7, "text-anchor": "middle",
       fill: "#ffffff", "font-size": 22, "font-family": "monospace", "font-weight": 700,
@@ -459,7 +475,13 @@ $("#btn-add-zone").addEventListener("click", () => {
   renderZones(); refreshPreview();
 });
 
-loadConfig().then(loadStatus).catch(e => toast("载入配置失败：" + e.message, true));
+async function loadScreen() {
+  try {
+    const r = await (await fetch("/api/screen", { cache: "no-store" })).json();
+    if (r && r.ok && r.w > 0 && r.h > 0) { screenSize = { w: r.w, h: r.h }; refreshPreview(); }
+  } catch (e) {}
+}
+Promise.all([loadConfig(), loadScreen()]).then(loadStatus).catch(e => toast("载入配置失败：" + e.message, true));
 </script>
 </body>
 </html>
