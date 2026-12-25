@@ -4,11 +4,11 @@ Free-canvas window zones for Windows — written in Rust (raw Win32 FFI, tiny-sk
 
 ## Install
 
-**Installer (recommended)** — download `ZoneKit-Setup-0.3.4.exe` from [Releases](../../releases/latest) and run it.
+**Installer (recommended)** — download `ZoneKit-Setup-0.3.5.exe` from [Releases](../../releases/latest) and run it.
 It installs per-user into `%LOCALAPPDATA%\Programs\ZoneKit`, registers two scheduled tasks
 (`ZoneKit`: at logon, `--watchdog`; `ZoneKit-Watch`: every minute) and starts the app.
 
-**Portable zip** — unzip `ZoneKit-0.3.4-win-x64-portable.zip`, then in an **elevated PowerShell**:
+**Portable zip** — unzip `ZoneKit-0.3.5-win-x64-portable.zip`, then in an **elevated PowerShell**:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
@@ -26,18 +26,21 @@ renderer backend; **保存并应用** backs up the old file to `config.toml.bak`
 ## Browser tabs / custom title bars
 
 Chrome / Edge / Electron draw their own title bar; the top strip holds tabs. When a trigger is configured
-(`trigger.key` is not `none`, or `trigger.right_click_too = true`), ZoneKit takes over left-button presses in the
-top strip (≈42px × DPI, `HTCLIENT` hit-test) and moves the window itself (`SetWindowPos` follows the cursor):
+(`trigger.key` is not `none`, or `trigger.right_click_too = true`), ZoneKit watches left-button presses in the
+top strip (≈42px × DPI, `HTCLIENT` hit-test):
 
-- **Left-press & drag a tab = drag the window**: the window follows the cursor; pressing the trigger key (Alt / Shift / right button)
-  at any point during the drag shows the zone canvas and snaps on release; without any trigger the window simply moves freely (no canvas, no snap).
-- **Click a tab without dragging**: a normal left click is replayed so tab switching still works.
-- **Right-button trigger** (`trigger.key = "right_click"` or `right_click_too = true`): hold the right button and drag the tab strip / title bar to move + snap;
-  a right press without movement replays a right click on release, so the tab context menu still opens (no menu while dragging).
-- Maximized windows are restored first and follow proportionally.
-- Note: once ZoneKit takes over left-drags on the tab strip, the browser's own tab dragging (reorder / tear-off) no longer triggers;
-  to get native tab dragging back set `trigger.key = "none"` and `trigger.right_click_too = false` (ZoneKit then leaves the tab strip alone).
-- Standard title bars (HTCAPTION) and normal client areas keep native behaviour.
+- **Left-drag a tab without any trigger → native browser tab drag** (reorder tabs, tear a tab off into a new window).
+  After a tiny movement threshold ZoneKit hands the press back to the browser (a fresh left-down is injected at the
+  current cursor position); the browser then owns the drag until release.
+- **Trigger pressed during that drag** (right button, Alt / Shift, including before the handoff) → ZoneKit cancels the
+  browser's tab drag (posts `Esc` to the browser window — the tab returns to its window, verified on Edge), and takes
+  over as a custom window drag (`SetWindowPos` follows the cursor). The canvas appears and the window snaps on release.
+  Same result when the trigger is already held when the left button goes down (no handoff happens then).
+- **Click a tab without dragging** → a normal left click is replayed, so tab switching works.
+- **Right-button trigger** (`trigger.key = "right_click"` or `right_click_too = true`): hold the right button and drag the
+  tab strip / title bar to move + snap the window; a right press without movement replays a right click on release,
+  so the tab context menu still opens (no menu while dragging).
+- Maximized windows are restored first and follow proportionally; standard title bars (HTCAPTION) keep native dragging.
 
 ## Usage
 
