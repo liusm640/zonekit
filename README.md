@@ -28,6 +28,13 @@ English: [README.en.md](README.en.md)
 画布颜色/透明度/边框/圆角、阴影、徽章、行为（排除进程、全屏/最大化处理）、渲染后端。
 「保存并应用」会备份旧配置为 `config.toml.bak` 并立即重载生效，无需重启。
 
+## 右键触发的双保险
+
+右键「触发键」不再只依赖低级鼠标钩子记的状态：`trigger_down()` / 画布边沿判断 / 标签条拖拽接管同时读
+`GetAsyncKeyState(VK_RBUTTON)`（与 Alt 等触发键同一来源）。RDP 里拖动窗口途中按右键时，即使钩子没收到右键按下，
+也会通过物理键状态武装画布；浏览器标签拖拽已交还（HANDED）时也由 tick 轮询触发键完成 Esc 取消+接管。
+`getattr` verbose 日志会打 `[hook] RDOWN ... inj= ldown= handed=` 方便排查。
+
 ## 自动更新
 
 默认开启（`[update] enabled = true`，设置页「更新」卡片可开关，并可调 `check_interval_hours`，默认 6 小时）：

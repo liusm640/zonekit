@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.3.10）
+# zonekit 路线图 / 状态（v0.3.11）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -63,6 +63,12 @@
 ## 已完成（0.3.10）
 - [x] **修「点击浏览器标签误触发一次拖动」**：无触发键时，标签条左键移动原本超过 `drag_threshold`(3px) 就交还浏览器做原生标签拖拽，手抖 3px 的点击也会被 Chrome 当成拖动；新增 `behavior.tab_handover_px`（默认 10px），小于它算点击（松手补发点击切换标签），超过才交还浏览器
 - [x] 设置页「行为」新增「标签条拖动交还阈值 (px)」；`drag_threshold` 仍用于触发键拖动/窗口拖动
+
+## 已完成（0.3.11）
+- [x] **右键触发物理键兜底**：`rmb_state()` = 钩子 `RMOUSE_DOWN` OR `GetAsyncKeyState(VK_RBUTTON)`；用于 `trigger_down()`、`on_move` 边沿、`cfg_trigger_active()`
+- [x] **HANDED 标签拖拽接管兜底**：tick 中 `HANDED && trig` → `takeover_from_handed(mx,my)`（不依赖钩子在拖动中收到右键）
+- [x] verbose 日志 `[hook] RDOWN (x,y) inj= ldown= handed=` 便于判断 RDP 输入形态
+- [x] 本机合成输入回归：左键拖标题栏+右键 → armed/snap zone7 ok；右键拖窗 ok；Edge 标签拖动→1.7s 后右键 → handover→takeover→armed→zone7 ok
 
 ## 待办
 - [ ] 吸附动画 / 拖动中的更平滑反馈。

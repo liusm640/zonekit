@@ -64,6 +64,7 @@ pub const MONITOR_DEFAULTTONEAREST: UINT = 2;
 pub const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 
 pub const VK_LBUTTON: i32 = 0x01;
+pub const VK_RBUTTON: i32 = 0x02;
 pub const VK_SHIFT: i32 = 0x10;
 pub const VK_ESCAPE: i32 = 0x1B;
 pub const VK_CONTROL: i32 = 0x11;

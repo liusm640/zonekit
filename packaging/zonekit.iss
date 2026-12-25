@@ -1,6 +1,6 @@
 ; Inno Setup script for ZoneKit (per-user install, no admin)
 #define AppName "ZoneKit"
-#define AppVersion "0.3.10"
+#define AppVersion "0.3.11"
 #define AppPublisher "liusm"
 #define AppExe "zonekit.exe"
 

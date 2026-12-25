@@ -31,6 +31,14 @@ static MOUSE_PACK: AtomicI64 = AtomicI64::new(0);
 static MOUSE_DOWN: AtomicBool = AtomicBool::new(false);
 static RMOUSE_DOWN: AtomicBool = AtomicBool::new(false);
 
+/// 右键当前是否按下：低级钩子状态 + 物理键异步状态（GetAsyncKeyState）双保险。
+/// RDP 场景拖动中实测可能出现钩子收不到右键按下的情况；异步键状态与 Alt 触发同源，更可靠。
+#[inline]
+fn rmb_state() -> bool {
+    RMOUSE_DOWN.load(Ordering::Relaxed)
+        || unsafe { (win::GetAsyncKeyState(win::VK_RBUTTON) as u16 & 0x8000) != 0 }
+}
+
 fn pack(x: i32, y: i32) -> i64 {
     ((x as i64) << 32) | (y as u32 as i64)
 }
@@ -439,12 +447,12 @@ impl App {
             Trigger::Alt => vk_down(win::VK_MENU),
             Trigger::Ctrl => vk_down(win::VK_CONTROL),
             Trigger::Shift => vk_down(win::VK_SHIFT),
-            Trigger::RightClick => RMOUSE_DOWN.load(Ordering::Relaxed),
+            Trigger::RightClick => rmb_state(),
             Trigger::None => false,
         };
         by_key
             || (self.cfg.trigger.right_click_too && self.trigger != Trigger::RightClick
-                && RMOUSE_DOWN.load(Ordering::Relaxed))
+                && rmb_state())
     }
 
     fn tick(&mut self) {
@@ -545,6 +553,13 @@ impl App {
         if trig && !self.trig_disarmed {
             self.last_trigger_seen = Some(Instant::now());
         }
+        // 兜底：浏览器标签拖拽已交还（HANDED）时按下触发键（右键/Alt…）→ 用物理键状态也能接管成自定义拖动，
+        // 不依赖低级鼠标钩子在拖动中是否收到右键按下。
+        if HANDED.load(Ordering::Relaxed) && trig {
+            unsafe {
+                takeover_from_handed(mx, my);
+            }
+        }
 
         if down && !self.pressed {
             self.on_down(mx, my);
@@ -642,7 +657,7 @@ impl App {
         }
         // 触发键 / 右键按下边沿：第一次按下 → 武装并显示画布；
         // 再按一次（第二次右键点击 / 再次按触发键）→ 关闭画布，本次拖动不再吸附
-        let rmb = RMOUSE_DOWN.load(Ordering::Relaxed);
+        let rmb = rmb_state();
         let rmb_rising = rmb && !self.rmb_prev;
         self.rmb_prev = rmb;
         let trig_now = self.trigger_down();
@@ -842,7 +857,7 @@ unsafe fn in_drag_region(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool 
 
 /// 当前是否按着触发键（右键或配置的键）
 unsafe fn cfg_trigger_active(hc: &HookCfg) -> bool {
-    (hc.right_ok && RMOUSE_DOWN.load(Ordering::Relaxed))
+    (hc.right_ok && rmb_state())
         || hc.trigger_vk.map_or(false, |vk| {
             (win::GetAsyncKeyState(vk as i32) as u16 & 0x8000) != 0
         })
@@ -1221,6 +1236,16 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                 RMOUSE_DOWN.store(true, Ordering::Relaxed);
                 let injected = info.flags & win::LLMHF_INJECTED != 0;
                 let synth = injected && win::GetTickCount64() < SYNTH_UNTIL.load(Ordering::Relaxed);
+                if VERBOSE.load(Ordering::Relaxed) {
+                    logln(&format!(
+                        "[hook] RDOWN ({},{}) inj={} ldown={} handed={}",
+                        info.pt.x,
+                        info.pt.y,
+                        injected as u8,
+                        MOUSE_DOWN.load(Ordering::Relaxed) as u8,
+                        HANDED.load(Ordering::Relaxed) as u8
+                    ));
+                }
                 RMB_CANDIDATE.store(false, Ordering::Relaxed);
                 if !synth {
                     let mut taken = false;
