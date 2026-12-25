@@ -4,17 +4,26 @@ Free-canvas window zones for Windows — written in Rust (raw Win32 FFI, tiny-sk
 
 ## Install
 
-**Installer (recommended)** — download `ZoneKit-Setup-0.3.8.exe` from [Releases](../../releases/latest) and run it.
+**Installer (recommended)** — download `ZoneKit-Setup-0.3.9.exe` from [Releases](../../releases/latest) and run it.
 It installs per-user into `%LOCALAPPDATA%\Programs\ZoneKit`, registers two scheduled tasks
 (`ZoneKit`: at logon, `--watchdog`; `ZoneKit-Watch`: every minute) and starts the app.
 
-**Portable zip** — unzip `ZoneKit-0.3.8-win-x64-portable.zip`, then in an **elevated PowerShell**:
+**Portable zip** — unzip `ZoneKit-0.3.9-win-x64-portable.zip`, then in an **elevated PowerShell**:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\install.ps1
 # add -Elevated to run the tasks with highest privileges (lets it drag admin-owned windows)
 # uninstall: powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 ```
+
+## Auto-update (enabled by default)
+
+`[update] enabled = true`, `check_interval_hours = 6`. About 25 seconds after start (then every N hours) ZoneKit queries the
+latest GitHub Release (`api.github.com/repos/liusm640/zonekit/releases/latest`) with the system `curl.exe`. When a newer
+version is found it downloads the portable zip, extracts `zonekit.exe` (via `tar.exe`), and a hidden PowerShell script
+renames the running exe, copies the new one in place, creates `zonekit.takeover`, starts the new instance (which takes over
+and terminates the old ones) and restarts the watchdog (`--watchdog`). Turn it off in the settings page → 更新 / Update card.
+`zonekit.exe --update-check` checks manually; the tray "检查更新" item still opens the Releases page.
 
 ## Settings UI
 

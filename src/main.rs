@@ -12,6 +12,7 @@ mod config;
 mod snap;
 mod win;
 mod zones;
+mod update;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -1829,6 +1830,29 @@ fn main() {
         return;
     }
 
+    if args.iter().any(|a| a == "--update-check") {
+        match update::check_once() {
+            Ok(Some(info)) => out!("[update] available v{} zip={}", info.version, info.zip_url),
+            Ok(None) => out!("[update] up-to-date v{}", env!("CARGO_PKG_VERSION")),
+            Err(e) => out!("[update] check failed: {e}"),
+        }
+        return;
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--update-apply") {
+        // 测试用：--update-apply <zip_url> <version>
+        let url = args.get(pos + 1).cloned().unwrap_or_default();
+        let ver = args.get(pos + 2).cloned().unwrap_or_default();
+        if url.is_empty() || ver.is_empty() {
+            out!("[update] usage: --update-apply <zip_url> <version>");
+            return;
+        }
+        match update::apply(&update::UpdateInfo { version: ver, zip_url: url }) {
+            Ok(()) => out!("[update] apply started"),
+            Err(e) => out!("[update] apply failed: {e}"),
+        }
+        return;
+    }
+
     if args.iter().any(|a| a == "--gpu-probe") {
         #[cfg(feature = "gpu")]
         {
@@ -1993,6 +2017,8 @@ fn main() {
     }
 
     settings::start();
+    // 自动更新：启动后检查 GitHub 最新 Release（[update] enabled = true 时）
+    update::spawn();
 
     // 钩子跑在独立线程：主线程 tick / 画布再忙也不会拖慢输入
     std::thread::spawn(|| unsafe {

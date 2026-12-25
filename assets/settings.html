@@ -110,6 +110,7 @@
     <a href="#sec-badge">徽章</a>
     <a href="#sec-behavior">行为</a>
     <a href="#sec-renderer">渲染</a>
+    <a href="#sec-update">更新</a>
   </nav>
 
   <div id="content">
@@ -166,6 +167,12 @@
       <h2>渲染</h2>
       <p class="desc">gpu = Direct2D 光栅化底图（无阴影时生效）；cpu = tiny-skia。GPU 不可用时自动回退 CPU。</p>
       <div class="grid" id="form-renderer"></div>
+    </section>
+
+    <section class="card" id="sec-update">
+      <h2>自动更新</h2>
+      <p class="desc">开启后 ZoneKit 会定期查询 GitHub Release（liusm640/zonekit），有新版本时自动下载并替换升级（默认开启）。</p>
+      <div class="grid" id="form-update"></div>
     </section>
 
     <footer>配置保存在 %LOCALAPPDATA%\zonekit\config.toml（保存前旧文件备份为 config.toml.bak）· 仅本机可访问</footer>
@@ -265,6 +272,10 @@ const SECTIONS = {
   ],
   renderer: [
     { path: "renderer.backend", label: "渲染后端", type: "select", options: [["gpu", "gpu — Direct2D（推荐）"], ["cpu", "cpu — tiny-skia"]] },
+  ],
+  update: [
+    { path: "update.enabled", label: "自动更新（GitHub 发布新版本后自动下载并升级）", type: "checkbox", wide: true },
+    { path: "update.check_interval_hours", label: "检查间隔（小时）", type: "number", step: 1, min: 1, max: 168 },
   ],
 };
 

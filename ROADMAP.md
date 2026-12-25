@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.3.8）
+# zonekit 路线图 / 状态（v0.3.9）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -53,6 +53,12 @@
 - [x] **分区/画布不再把底部任务栏算进去**：0.3.6 把基准改到 rcMonitor 后，0..1 的分区延伸到任务栏后面，窗口底部会被任务栏盖住；现改回 **rcWork（工作区）**
 - [x] 分区换算、吸附、Win+方向键、画布窗口、`--check`/`--selftest`/`--pick`、设置页预览（`/api/screen`）统一按工作区：`--check` full=(0,0,1916,1969)（任务栏 72px 在外）
 - [x] 保留：设置页预览铺满无内缩、预览高亮最大分区、吸附精确微调、二次右键关画布
+
+## 已完成（0.3.9）
+- [x] **自动更新（默认开启）**：`[update] enabled = true / check_interval_hours = 6`；启动约 25s 后及每 N 小时查 GitHub 最新 Release（api.github.com，系统 `curl.exe`）
+- [x] 有新版本 → 下载便携包 zip → `tar.exe` 解出 `zonekit.exe` → 隐藏 PowerShell 脚本改名替换 exe + `zonekit.takeover` + 拉起新实例 + `--watchdog`（`%LOCALAPPDATA%\zonekit\update\update.log` 记录）
+- [x] 设置页新增「更新」卡片：自动更新开关（默认开）+ 检查间隔（1..168 小时）；`--update-check` 手动检查；`--update-apply <zip_url> <ver>` 测试用
+- [x] 单测 11 项（新增版本比较、默认开关）
 
 ## 待办
 - [ ] 吸附动画 / 拖动中的更平滑反馈。

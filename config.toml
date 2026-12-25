@@ -59,6 +59,11 @@ exclude_procs = ["mstsc.exe", "vmware.exe", "cs2.exe", "dota2.exe"]
 # gpu = Direct2D 光栅化底图（推荐，无阴影时生效）；cpu = tiny-skia；GPU 不可用自动回退 cpu
 backend = "gpu"
 
+# ────────────────────────── 自动更新 ──────────────────────────
+[update]
+enabled = true            # GitHub 发布新版本后自动下载并替换升级（默认开启；设置页可关）
+check_interval_hours = 6  # 检查间隔（小时）
+
 # ────────────────────────── 自由画布：分区 ──────────────────────────
 # 每一项都是 x/y/w/h 的比例；可以任意重叠，命中按「鼠标到 zone 中心最近」判断。
 

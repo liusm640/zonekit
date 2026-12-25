@@ -284,6 +284,21 @@ impl Default for RendererCfg {
     }
 }
 
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(default)]
+pub struct UpdateCfg {
+    /// GitHub 发布新版本后自动下载并升级（默认开启）
+    pub enabled: bool,
+    /// 检查更新的间隔（小时）
+    pub check_interval_hours: u32,
+}
+
+impl Default for UpdateCfg {
+    fn default() -> Self {
+        Self { enabled: true, check_interval_hours: 6 }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 #[serde(default)]
 pub struct Config {
@@ -293,6 +308,7 @@ pub struct Config {
     pub hotkeys: HotkeyCfg,
     pub behavior: BehaviorCfg,
     pub renderer: RendererCfg,
+    pub update: UpdateCfg,
     pub zones: Vec<ZoneCfg>,
     /// 每显示器独立布局：键 = 设备名（"DISPLAY1" / 完整 "\\.\DISPLAY1"）或 "default"
     pub monitor_layouts: BTreeMap<String, Vec<ZoneCfg>>,
@@ -392,12 +408,20 @@ pub fn sanitize(cfg: &mut Config) {
     cfg.badge.active_font_size = cfg.badge.active_font_size.clamp(6.0, 90.0);
     cfg.behavior.redraw_debounce_ms = cfg.behavior.redraw_debounce_ms.min(500);
     cfg.behavior.drag_threshold = cfg.behavior.drag_threshold.clamp(1, 64);
+    cfg.update.check_interval_hours = cfg.update.check_interval_hours.clamp(1, 168);
 }
 
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_default_enabled() {
+        let cfg = Config::default();
+        assert!(cfg.update.enabled);
+        assert_eq!(cfg.update.check_interval_hours, 6);
+    }
 
     #[test]
     fn json_roundtrip_preserves_config() {

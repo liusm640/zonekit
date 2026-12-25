@@ -28,6 +28,16 @@ English: [README.en.md](README.en.md)
 画布颜色/透明度/边框/圆角、阴影、徽章、行为（排除进程、全屏/最大化处理）、渲染后端。
 「保存并应用」会备份旧配置为 `config.toml.bak` 并立即重载生效，无需重启。
 
+## 自动更新
+
+默认开启（`[update] enabled = true`，设置页「更新」卡片可开关，并可调 `check_interval_hours`，默认 6 小时）：
+程序启动约 25 秒后查一次 GitHub 最新 Release（`api.github.com/repos/liusm640/zonekit/releases/latest`），之后按间隔复查。
+发现版本号比当前新 → 下载便携包 zip → `tar.exe` 解出 `zonekit.exe` → 隐藏 PowerShell 脚本把正在运行的 exe 改名、放上新 exe、
+写 `zonekit.takeover` 标记并拉起新实例（新实例接管并结束旧进程），再重新拉起 `--watchdog` 守护。
+日志：`zonekit.log` 里的 `[update] ...` 以及 `%LOCALAPPDATA%\zonekit\update\update.log`。
+检查/下载用系统自带 `curl.exe`，失败下次重试；不想自动升级时到设置页「更新」里关掉开关即可。
+`zonekit.exe --update-check` 可手动检查一次；托盘「检查更新」仍打开 Releases 页面。
+
 ## 画布与分区按工作区（不含任务栏）
 
 分区比例 0..1 按**显示器工作区**（`rcWork`，任务栏以外）换算：0%-100% 的分区吸附后窗口贴着任务栏上沿、铺满任务栏上方的
