@@ -170,6 +170,8 @@ static RMB_CANDIDATE: AtomicBool = AtomicBool::new(false);
 static LDOWN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static LDOWN_POS: AtomicI64 = AtomicI64::new(0);
 static LDOWN_TAB: AtomicBool = AtomicBool::new(false);
+/// 本次左键按下的起点是否在可拖动区域（标题栏/标签条），用于只在这些场景下吞右键
+static LDOWN_IN_REGION: AtomicBool = AtomicBool::new(false);
 /// 标签条上的左键按下已交还给浏览器（Chrome 正在做原生标签拖拽；之后再按触发键可接管回来）
 static HANDED: AtomicBool = AtomicBool::new(false);
 /// tick 里补发一个左键按下，把标签拖拽交还给浏览器
@@ -793,6 +795,30 @@ unsafe fn begin_custom_drag(hwnd: win::HWND, x: i32, y: i32) -> bool {
 /// 右键触发：按住右键拖动窗口（标题栏 HTCAPTION / 浏览器顶部标签条 HTCLIENT）。
 /// 按下时不拦截普通右键（不移动就是普通的右键菜单）；移动超过阈值且落点在标题栏/标签条，
 /// 才开始自定义拖动，并吞掉后续的鼠标移动与右键抬起，之后由 App 走正常的画布/吸附流程。
+/// 截图/工具浮层：Layered / Transparent / NoActivate，或「置顶 + 工具窗」。
+/// 这些窗口既不能当普通窗口拖，也不能把顶部 42px 当成浏览器标签条。
+unsafe fn is_overlay_window(hwnd: win::HWND) -> bool {
+    if hwnd == 0 {
+        return true;
+    }
+    let ex = win::GetWindowLongPtrW(hwnd, win::GWL_EXSTYLE);
+    if ex & (win::WS_EX_LAYERED | win::WS_EX_TRANSPARENT | win::WS_EX_NOACTIVATE) != 0 {
+        return true;
+    }
+    ex & win::WS_EX_TOOLWINDOW != 0 && ex & win::WS_EX_TOPMOST != 0
+}
+
+/// 顶部条带只有在窗口带标准标题栏时才可能是浏览器标签条。
+/// 无标题栏的全屏截图选区/桌面浮层一律不接管。
+unsafe fn top_band_interceptable(hwnd: win::HWND) -> bool {
+    if is_overlay_window(hwnd) {
+        return false;
+    }
+    const WS_CAPTION: isize = 0x00C0_0000;
+    let style = win::GetWindowLongPtrW(hwnd, win::GWL_STYLE);
+    style & WS_CAPTION != 0
+}
+
 /// (x,y) 是否落在窗口顶部「浏览器标签条」上（HTCLIENT 且位于顶部条带内）
 unsafe fn tab_strip_at(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool {
     if hwnd == 0 {
@@ -805,6 +831,9 @@ unsafe fn tab_strip_at(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool {
         hc.exclude_maximized,
         hc.exclude_tool_windows,
     ) {
+        return false;
+    }
+    if !top_band_interceptable(hwnd) {
         return false;
     }
     let mut rc = win::RECT { left: 0, top: 0, right: 0, bottom: 0 };
@@ -837,6 +866,9 @@ unsafe fn in_drag_region(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool 
     ) {
         return false;
     }
+    if is_overlay_window(hwnd) {
+        return false;
+    }
     let mut rc = win::RECT { left: 0, top: 0, right: 0, bottom: 0 };
     if win::GetWindowRect(hwnd, &mut rc) == 0 {
         return false;
@@ -844,6 +876,9 @@ unsafe fn in_drag_region(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool 
     let dpi = win::GetDpiForWindow(hwnd);
     let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
     let band = (42.0 * scale).round() as i32;
+    if y < rc.top || y > rc.top + band {
+        return false;
+    }
     let lp = (((y as isize) & 0xFFFF) << 16) | ((x as isize) & 0xFFFF);
     let mut ht: usize = 0;
     let r = win::SendMessageTimeoutW(hwnd, win::WM_NCHITTEST, 0, lp, win::SMTO_ABORTIFHUNG, 30, &mut ht);
@@ -851,7 +886,10 @@ unsafe fn in_drag_region(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool 
         return false;
     }
     let in_caption = ht == win::HTCAPTION as usize;
-    let in_tab_strip = ht == win::HTCLIENT as usize && y >= rc.top && y <= rc.top + band;
+    let in_tab_strip = ht == win::HTCLIENT as usize
+        && y >= rc.top
+        && y <= rc.top + band
+        && top_band_interceptable(hwnd);
     in_caption || in_tab_strip
 }
 
@@ -1001,6 +1039,9 @@ unsafe fn try_tab_drag(hwnd: win::HWND, info: &win::MSLLHOOKSTRUCT) -> bool {
     ) {
         return false;
     }
+    if !top_band_interceptable(hwnd) {
+        return false;
+    }
     let mut rc = win::RECT { left: 0, top: 0, right: 0, bottom: 0 };
     if win::GetWindowRect(hwnd, &mut rc) == 0 {
         return false;
@@ -1129,6 +1170,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                 if !synth {
                     LDOWN_TAB.store(false, Ordering::Relaxed);
                     LDOWN_HWND.store(0, Ordering::Relaxed);
+                    LDOWN_IN_REGION.store(false, Ordering::Relaxed);
                     HANDED.store(false, Ordering::Relaxed);
                     HAND_HWND.store(0, Ordering::Relaxed);
                     let hwnd = snap::root_from_point(info.pt.x, info.pt.y);
@@ -1136,10 +1178,14 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                     if try_tab_drag(hwnd, info) {
                         swallow = true;
                         took = true;
+                        LDOWN_IN_REGION.store(true, Ordering::Relaxed);
                     }
                     if !took {
                         if let Some(lock) = HOOK_CFG.get() {
                             if let Ok(hc) = lock.read() {
+                                if in_drag_region(hwnd, info.pt.x, info.pt.y, &hc) {
+                                    LDOWN_IN_REGION.store(true, Ordering::Relaxed);
+                                }
                                 if hc.intercept_tabs && tab_strip_at(hwnd, info.pt.x, info.pt.y, &hc) {
                                     // 浏览器标签条：先把这次左键按下接管下来。
                                     // 出现触发键 -> 窗口跟随光标拖动并吸附；没有触发键、开始拖动 -> 交还浏览器；
@@ -1162,6 +1208,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                 MOUSE_DOWN.store(false, Ordering::Relaxed);
                 let was_tab = LDOWN_TAB.swap(false, Ordering::Relaxed);
                 LDOWN_HWND.store(0, Ordering::Relaxed);
+                LDOWN_IN_REGION.store(false, Ordering::Relaxed);
                 HAND_HWND.store(0, Ordering::Relaxed);
                 let handed = HANDED.swap(false, Ordering::Relaxed);
                 if handed {
@@ -1251,11 +1298,16 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                     let mut taken = false;
                     // 左键已按在标签条上（我们接管中），这时按下右键（触发键）：
                     // 直接开始自定义拖动窗口（Chrome 没收到左键按下，不会启动标签拖拽）。
-                    if MOUSE_DOWN.load(Ordering::Relaxed)
+                    let left_drag_owned = LDOWN_IN_REGION.load(Ordering::Relaxed)
+                        || CUSTOM_DRAG.load(Ordering::Relaxed)
+                        || HANDED.load(Ordering::Relaxed)
+                        || RMB_DRAGGING.load(Ordering::Relaxed);
+                    if left_drag_owned
                         && !(injected && !ALLOW_INJECTED.load(Ordering::Relaxed))
                     {
-                        // 左键按住（拖标签/拖窗口）期间按下右键：只把它当触发键（RMOUSE_DOWN 已在上面置位），
-                        // 吞掉右键按下避免弹菜单；不要再走「右键单独拖动 / 右键点击补发」那条路。
+                        // 左键按在标题栏/标签条（或已被我们接管拖动）期间按下右键：只把它当触发键
+                        // （RMOUSE_DOWN 已在上面置位），吞掉右键按下避免弹菜单；不要再走「右键单独拖动 /
+                        // 右键点击补发」那条路。普通内容区的左键+右键不在这里吞，避免抢别的软件手势。
                         swallow = true;
                         taken = true;
                         if HANDED.load(Ordering::Relaxed) {
@@ -1365,6 +1417,8 @@ unsafe extern "system" fn keyboard_proc(code: i32, wp: win::WPARAM, lp: win::LPA
 
 const MSG_CLASS: &str = "ZoneKitMsgWnd";
 const TRAY_ID: u32 = 0x5A4B;
+/// 托盘图标所在的消息窗句柄（气泡通知用）
+static TRAY_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 const WM_TRAY: win::UINT = win::WM_APP + 1;
 
 /// 优先用 exe 同目录的 zonekit.ico（用户可自行替换），缺失时回退系统默认图标
@@ -1395,6 +1449,7 @@ fn load_app_icon() -> isize {
 }
 
 unsafe fn tray_add(hwnd: win::HWND) {
+    TRAY_HWND.store(hwnd, Ordering::Relaxed);
     let mut nid = win::NOTIFYICONDATAW::default();
     nid.hWnd = hwnd;
     nid.uID = TRAY_ID;
@@ -1414,6 +1469,47 @@ unsafe fn tray_remove(hwnd: win::HWND) {
     win::Shell_NotifyIconW(win::NIM_DELETE, &nid);
 }
 
+/// 托盘气泡通知（一键更新结果反馈）
+unsafe fn tray_notify(title: &str, text: &str, error: bool) {
+    let hwnd = TRAY_HWND.load(Ordering::Relaxed);
+    if hwnd == 0 {
+        return;
+    }
+    let mut nid = win::NOTIFYICONDATAW::default();
+    nid.hWnd = hwnd;
+    nid.uID = TRAY_ID;
+    nid.uFlags = win::NIF_INFO;
+    nid.dwInfoFlags = if error { 0x3 } else { 0x1 }; // NIIF_ERROR / NIIF_INFO
+    let t = win::wide(title);
+    let n = t.len().min(63);
+    nid.szInfoTitle[..n].copy_from_slice(&t[..n]);
+    let s = win::wide(text);
+    let m = s.len().min(255);
+    nid.szInfo[..m].copy_from_slice(&s[..m]);
+    win::Shell_NotifyIconW(win::NIM_MODIFY, &nid);
+}
+
+/// 托盘 / 设置页的「一键更新」：后台检查最新 Release，有新版就下载并替换重启；都有气泡反馈
+fn update_oneclick() {
+    std::thread::spawn(|| {
+        logln("[update] 一键更新：开始检查最新 Release");
+        match update::update_now() {
+            Ok(msg) => {
+                logln(&format!("[update] 一键更新：{msg}"));
+                unsafe {
+                    tray_notify("ZoneKit 更新", &msg, false);
+                }
+            }
+            Err(e) => {
+                logln(&format!("[update] 一键更新失败：{e}"));
+                unsafe {
+                    tray_notify("ZoneKit 更新失败", &e, true);
+                }
+            }
+        }
+    });
+}
+
 unsafe fn show_menu(hwnd: win::HWND) {
     let menu = win::CreatePopupMenu();
     if menu == 0 {
@@ -1425,6 +1521,7 @@ unsafe fn show_menu(hwnd: win::HWND) {
         ("预览画布（3 秒）", 3),
         ("设置…（浏览器）", 6),
         ("检查更新（打开 Releases）", 5),
+        ("一键更新（检查并升级）", 7),
         ("退出 zonekit", 4),
     ] {
         let w = win::wide(text);
@@ -1458,6 +1555,7 @@ unsafe fn show_menu(hwnd: win::HWND) {
         4 => win::PostQuitMessage(0),
         5 => open_url("https://github.com/liusm640/zonekit/releases/latest"),
         6 => settings::open_in_browser(),
+        7 => update_oneclick(),
         _ => {}
     }
 }
@@ -1493,7 +1591,7 @@ unsafe extern "system" fn msg_proc(hwnd: win::HWND, msg: win::UINT, wp: win::WPA
         win::WM_COMMAND => {
             let id = (wp & 0xFFFF) as u32;
             unsafe {
-                if id >= 1 && id <= 6 {
+                if id >= 1 && id <= 7 {
                     // 复用菜单分支
                     match id {
                         1 => open_config(),
@@ -1510,6 +1608,7 @@ unsafe extern "system" fn msg_proc(hwnd: win::HWND, msg: win::UINT, wp: win::WPA
                         4 => win::PostQuitMessage(0),
                         5 => open_url("https://github.com/liusm640/zonekit/releases/latest"),
                         6 => settings::open_in_browser(),
+                        7 => update_oneclick(),
                         _ => {}
                     }
                 }

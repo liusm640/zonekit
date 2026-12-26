@@ -431,6 +431,7 @@ pub const NIM_DELETE: DWORD = 2;
 pub const NIF_MESSAGE: DWORD = 0x1;
 pub const NIF_ICON: DWORD = 0x2;
 pub const NIF_TIP: DWORD = 0x4;
+pub const NIF_INFO: DWORD = 0x10;
 pub const WM_APP: UINT = 0x8000;
 pub const WM_COMMAND: UINT = 0x0111;
 pub const WM_RBUTTONUP_MSG: u32 = 0x0205;

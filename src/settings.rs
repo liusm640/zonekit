@@ -8,6 +8,8 @@
 //!   POST /api/config       → 保存配置（校验 → 备份 → 原子写 → 通知主循环重载）
 //!   POST /api/reload       → 重新载入配置
 //!   POST /api/preview      → 预览画布 3 秒
+//!   GET  /api/update/check → 查询 GitHub 最新 Release（当前版本 / 最新版本 / 是否有更新）
+//!   POST /api/update/apply → 一键更新（后台检查 + 下载 + 替换 + 重启）
 //!
 //! 安全：仅监听回环；POST 需带 `X-ZoneKit: 1` 头，且 Host 必须是本机端口。
 
@@ -194,6 +196,30 @@ fn handle(mut stream: TcpStream) {
                 cfg.renderer.backend.replace('"', "")
             );
             respond(&mut stream, 200, "application/json", &j)
+        }
+        ("GET", "/api/update/check") => match crate::update::fetch_latest() {
+            Ok(i) => {
+                let j = format!(
+                    "{{\"ok\":true,\"current\":\"{}\",\"latest\":\"{}\",\"available\":{},\"zip_url\":\"{}\"}}",
+                    i.current,
+                    i.latest,
+                    i.available,
+                    i.zip_url.replace('"', "")
+                );
+                respond(&mut stream, 200, "application/json", &j)
+            }
+            Err(e) => respond(&mut stream, 200, "application/json", &err_json(&e)),
+        },
+        ("POST", "/api/update/apply") => {
+            if !x_zk {
+                respond(&mut stream, 403, "application/json", "{\"ok\":false,\"error\":\"missing X-ZoneKit header\"}");
+                return;
+            }
+            std::thread::spawn(|| match crate::update::update_now() {
+                Ok(msg) => crate::logln(&format!("[update] 设置页一键更新：{msg}")),
+                Err(e) => crate::logln(&format!("[update] 设置页一键更新失败：{e}")),
+            });
+            respond(&mut stream, 200, "application/json", "{\"ok\":true,\"started\":true}")
         }
         ("POST", "/api/config") => {
             if !x_zk {

@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.3.13）
+# zonekit 路线图 / 状态（v0.3.14）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -73,6 +73,11 @@
 ## 已完成（0.3.13）
 - [x] **回退 0.3.12「鼠标双键双击」触发**（与 Tools3000 仍有兼容问题），恢复 0.3.11 模式：左键按住拖标题栏/标签条时**右键单击**显示画布 → 左键松手吸附 → **右键再次点击**隐藏画布
 - [x] 默认配置 `[trigger] key = "alt"`、`right_click_too = true`；右键触发仍走钩子状态 + `GetAsyncKeyState(VK_RBUTTON)` 双保险
+- [x] 单测 11 项通过
+
+## 已完成（0.3.14）
+- [x] **冲突修复**（另一对话提交，审查通过）：右键吞键收窄为“左键起于标题栏/标签条或已接管拖动”；浮层窗口（Layered/Transparent/NoActivate、置顶工具窗）不作为拖动/标签条目标；顶部 42px 条带仅对带 `WS_CAPTION` 的窗口生效
+- [x] **主动更新 / 一键更新**：托盘菜单「一键更新（检查并升级）」（气泡反馈）；设置页「更新」卡片新增 **检查更新** / **一键更新** 按钮（`/api/update/check`、`/api/update/apply`）；`update::fetch_latest` + `update::update_now`
 - [x] 单测 11 项通过
 
 ## 待办

@@ -51,8 +51,17 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
     false
 }
 
-/// 查询 GitHub 最新 Release；有新版本返回 UpdateInfo，否则 Ok(None)
-pub fn check_once() -> Result<Option<UpdateInfo>, String> {
+/// 最新 Release 信息（不管有没有更新）——供设置页「检查更新」/ 一键更新显示
+#[derive(Clone, Debug)]
+pub struct LatestInfo {
+    pub current: String,
+    pub latest: String,
+    pub available: bool,
+    pub zip_url: String,
+}
+
+/// 查询 GitHub 最新 Release（总是返回版本对比结果）
+pub fn fetch_latest() -> Result<LatestInfo, String> {
     let out = Command::new(curl())
         .args([
             "-sL",
@@ -74,10 +83,9 @@ pub fn check_once() -> Result<Option<UpdateInfo>, String> {
         .get("tag_name")
         .and_then(|t| t.as_str())
         .ok_or_else(|| "no tag_name in release".to_string())?;
-    let ver = tag.trim_start_matches(|c| c == 'v' || c == 'V').to_string();
-    if !is_newer(&ver, env!("CARGO_PKG_VERSION")) {
-        return Ok(None);
-    }
+    let latest = tag.trim_start_matches(|c| c == 'v' || c == 'V').to_string();
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let available = is_newer(&latest, &current);
     let mut zip_url = String::new();
     if let Some(arr) = v.get("assets").and_then(|a| a.as_array()) {
         for a in arr {
@@ -89,11 +97,31 @@ pub fn check_once() -> Result<Option<UpdateInfo>, String> {
             }
         }
     }
-    if zip_url.is_empty() {
-        return Err(format!("release {ver} has no portable zip asset"));
+    Ok(LatestInfo { current, latest, available, zip_url })
+}
+
+/// 查询 GitHub 最新 Release；有新版本返回 UpdateInfo，否则 Ok(None)
+pub fn check_once() -> Result<Option<UpdateInfo>, String> {
+    let info = fetch_latest()?;
+    if !info.available {
+        return Ok(None);
     }
-    crate::logln(&format!("[update] newer release {tag} found ({})", url_host(&zip_url)));
-    Ok(Some(UpdateInfo { version: ver, zip_url }))
+    if info.zip_url.is_empty() {
+        return Err(format!("release {} has no portable zip asset", info.latest));
+    }
+    crate::logln(&format!("[update] newer release v{} found ({})", info.latest, url_host(&info.zip_url)));
+    Ok(Some(UpdateInfo { version: info.latest, zip_url: info.zip_url }))
+}
+
+/// 主动更新（一键更新）：检查 → 下载 → 解包 → 替换 exe 并重启接管。阻塞调用，适合放后台线程。
+pub fn update_now() -> Result<String, String> {
+    match check_once()? {
+        Some(info) => {
+            apply(&info)?;
+            Ok(format!("正在升级到 v{}（下载完成后自动替换并重启）", info.version))
+        }
+        None => Ok(format!("已是最新版本（v{}）", env!("CARGO_PKG_VERSION"))),
+    }
 }
 
 fn url_host(u: &str) -> &str {

@@ -170,9 +170,15 @@
     </section>
 
     <section class="card" id="sec-update">
-      <h2>自动更新</h2>
-      <p class="desc">开启后 ZoneKit 会定期查询 GitHub Release（liusm640/zonekit），有新版本时自动下载并替换升级（默认开启）。</p>
+      <h2>更新</h2>
+      <p class="desc">开启后 ZoneKit 会定期查询 GitHub Release（liusm640/zonekit），有新版本时自动下载并替换升级（默认开启）。
+        也可以点下面的「检查更新 / 一键更新」主动升级（托盘右键菜单里也有「一键更新」）。</p>
       <div class="grid" id="form-update"></div>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:10px;flex-wrap:wrap">
+        <button id="btn-upd-check">检查更新</button>
+        <button id="btn-upd-apply" class="primary">一键更新</button>
+        <span id="upd-info" class="hint">点「检查更新」查看最新版本</span>
+      </div>
     </section>
 
     <footer>配置保存在 %LOCALAPPDATA%\zonekit\config.toml（保存前旧文件备份为 config.toml.bak）· 仅本机可访问</footer>
@@ -481,6 +487,23 @@ $("#btn-defaults").addEventListener("click", async () => {
 $("#btn-preview").addEventListener("click", async () => {
   try { await api("POST", "/api/preview"); toast("画布预览 3 秒"); }
   catch (e) { toast("预览失败：" + e.message, true); }
+});
+$("#btn-upd-check").addEventListener("click", async () => {
+  const el = $("#upd-info"); el.textContent = "检查中…";
+  try {
+    const j = await (await fetch("/api/update/check", { cache: "no-store" })).json();
+    if (!j.ok) throw new Error(j.error || "检查失败");
+    el.textContent = "当前 v" + j.current + " · 最新 v" + j.latest + (j.available ? " → 有新版本，可点「一键更新」" : "（已是最新）");
+    toast(j.available ? ("发现新版本 v" + j.latest) : "已是最新版本");
+  } catch (e) { el.textContent = "检查失败：" + e.message; toast("检查更新失败：" + e.message, true); }
+});
+$("#btn-upd-apply").addEventListener("click", async () => {
+  const el = $("#upd-info");
+  try {
+    await api("POST", "/api/update/apply");
+    el.textContent = "正在检查并下载更新，完成后 ZoneKit 会自动替换并重启…";
+    toast("一键更新已开始");
+  } catch (e) { el.textContent = "更新失败：" + e.message; toast("更新失败：" + e.message, true); }
 });
 $("#btn-add-zone").addEventListener("click", () => {
   cfg.zones.push({ name: "zone-" + (cfg.zones.length + 1), x: 0.0, y: 0.0, w: 0.5, h: 0.5 });
