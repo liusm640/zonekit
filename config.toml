@@ -37,13 +37,10 @@ text_color = "#FFFFFF"
 
 # ────────────────────────── 触发 / 行为 ──────────────────────────
 [trigger]
-# 触发方式：chord = 鼠标双键双击（左右键各按两下→画布待命→随后拖窗口松手吸附）
-# 其它：alt | ctrl | shift | right_click | none
-key = "chord"
-# 同时接受"按住鼠标右键拖动"作为触发（和 key 是"或"的关系）；chord 模式下强制关闭
-right_click_too = false
-chord_gap_ms = 550        # 双键双击：左右键各按两下的时间窗（毫秒）
-chord_armed_ms = 8000     # 触发后画布待命时长（毫秒），期间拖窗口松手吸附
+# alt | ctrl | shift | right_click | none
+key = "alt"
+# 同时接受"按住鼠标右键拖动"作为触发（和 key 是"或"的关系，避免 Alt 被输入法/远程吃掉时无响应）
+right_click_too = true
 
 [hotkeys]
 enabled = true

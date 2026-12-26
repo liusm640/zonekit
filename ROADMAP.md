@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.3.12）
+# zonekit 路线图 / 状态（v0.3.13）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -70,11 +70,10 @@
 - [x] verbose 日志 `[hook] RDOWN (x,y) inj= ldown= handed=` 便于判断 RDP 输入形态
 - [x] 本机合成输入回归：左键拖标题栏+右键 → armed/snap zone7 ok；右键拖窗 ok；Edge 标签拖动→1.7s 后右键 → handover→takeover→armed→zone7 ok
 
-## 已完成（0.3.12）
-- [x] **交互改为「鼠标双键双击」触发（默认）**：左右键各按两下（同按两次或快速交替）→ 画布待命 → 期间拖窗口松手吸附；再双击/到期关闭
-- [x] 配置 `[trigger] key = "chord"`、`chord_gap_ms = 550`、`chord_armed_ms = 8000`；chord 模式强制 `right_click_too = false`，`intercept_tabs` 关闭（不抢右键/标签条左键，避免与 Tools3000 截图/手势冲突）
-- [x] 手势内按键吞掉（避免系统双击最大化/右键菜单）；普通单击双击、右键菜单、右键手势放行
-- [x] 设置页「触发方式」新增选项与两个时间参数
+## 已完成（0.3.13）
+- [x] **回退 0.3.12「鼠标双键双击」触发**（与 Tools3000 仍有兼容问题），恢复 0.3.11 模式：左键按住拖标题栏/标签条时**右键单击**显示画布 → 左键松手吸附 → **右键再次点击**隐藏画布
+- [x] 默认配置 `[trigger] key = "alt"`、`right_click_too = true`；右键触发仍走钩子状态 + `GetAsyncKeyState(VK_RBUTTON)` 双保险
+- [x] 单测 11 项通过
 
 ## 待办
 - [ ] 吸附动画 / 拖动中的更平滑反馈。

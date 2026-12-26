@@ -222,10 +222,8 @@ const hex2 = n => n.toString(16).padStart(2, "0");
 // ---------- schema-driven fields ----------
 const SECTIONS = {
   trigger: [
-    { path: "trigger.key", label: "触发方式", type: "select", options: [["chord", "鼠标双键双击（左右键各按两下）"], ["alt", "Alt"], ["shift", "Shift"], ["ctrl", "Ctrl"], ["right_click", "鼠标右键"], ["none", "禁用"]] },
-    { path: "trigger.right_click_too", label: "同时允许按住鼠标右键拖动（chord 模式下自动关闭）", type: "checkbox" },
-    { path: "trigger.chord_gap_ms", label: "双键双击时间窗 (ms，左右各按两下的最大间隔)", type: "number", step: 50, min: 200, max: 2000 },
-    { path: "trigger.chord_armed_ms", label: "触发后待命时长 (ms，期间拖窗口松手吸附)", type: "number", step: 500, min: 1000, max: 60000 },
+    { path: "trigger.key", label: "触发键", type: "select", options: [["shift", "Shift"], ["alt", "Alt"], ["ctrl", "Ctrl"], ["right_click", "鼠标右键"], ["none", "禁用拖动触发"]] },
+    { path: "trigger.right_click_too", label: "同时允许按住鼠标右键拖动", type: "checkbox" },
   ],
   hotkeys: [
     { path: "hotkeys.enabled", label: "启用 Win + 方向键", type: "checkbox" },
