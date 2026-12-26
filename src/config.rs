@@ -160,17 +160,23 @@ impl Default for BadgeCfg {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct TriggerCfg {
-    /// alt | ctrl | shift | right_click | none
+    /// alt | ctrl | shift | right_click | chord（鼠标双键双击） | none
     pub key: String,
     /// 同时接受按住鼠标右键（与 key 是"或"）
     pub right_click_too: bool,
+    /// 鼠标双键双击（左右键各按两下）的时间窗（毫秒）
+    pub chord_gap_ms: u64,
+    /// 双键双击触发后画布保持待命（期间拖窗口松手吸附）的时长（毫秒）
+    pub chord_armed_ms: u64,
 }
 
 impl Default for TriggerCfg {
     fn default() -> Self {
         Self {
-            key: "alt".into(),
-            right_click_too: true,
+            key: "chord".into(),
+            right_click_too: false,
+            chord_gap_ms: 550,
+            chord_armed_ms: 8000,
         }
     }
 }
@@ -181,6 +187,8 @@ pub enum Trigger {
     Ctrl,
     Shift,
     RightClick,
+    /// 鼠标双键双击（左右键各按两下）→ 画布待命 → 拖窗口松手吸附
+    Chord,
     None,
 }
 
@@ -191,6 +199,7 @@ impl TriggerCfg {
             "ctrl" | "control" => Trigger::Ctrl,
             "shift" => Trigger::Shift,
             "right_click" | "right" | "rbutton" | "mouse_right" => Trigger::RightClick,
+            "chord" | "chord2" | "double_chord" | "both_click" => Trigger::Chord,
             _ => Trigger::None,
         }
     }
@@ -414,6 +423,12 @@ pub fn sanitize(cfg: &mut Config) {
     cfg.behavior.drag_threshold = cfg.behavior.drag_threshold.clamp(1, 64);
     cfg.behavior.tab_handover_px = cfg.behavior.tab_handover_px.clamp(2, 64);
     cfg.update.check_interval_hours = cfg.update.check_interval_hours.clamp(1, 168);
+    cfg.trigger.chord_gap_ms = cfg.trigger.chord_gap_ms.clamp(200, 2000);
+    cfg.trigger.chord_armed_ms = cfg.trigger.chord_armed_ms.clamp(1000, 60000);
+    if cfg.trigger.trigger() == Trigger::Chord {
+        // 双键双击模式下不再抢占右键（避免和截图/鼠标手势软件冲突）
+        cfg.trigger.right_click_too = false;
+    }
 }
 
 
@@ -486,11 +501,12 @@ h = 1.0
 
     #[test]
     fn trigger_parse() {
-        let t = |k: &str| TriggerCfg { key: k.into(), right_click_too: false }.trigger();
+        let t = |k: &str| TriggerCfg { key: k.into(), right_click_too: false, ..TriggerCfg::default() }.trigger();
         assert_eq!(t("alt"), Trigger::Alt);
         assert_eq!(t("ctrl"), Trigger::Ctrl);
         assert_eq!(t("shift"), Trigger::Shift);
         assert_eq!(t("right_click"), Trigger::RightClick);
+        assert_eq!(t("chord"), Trigger::Chord);
         assert_eq!(t("bogus"), Trigger::None);
     }
 }

@@ -39,6 +39,82 @@ fn rmb_state() -> bool {
         || unsafe { (win::GetAsyncKeyState(win::VK_RBUTTON) as u16 & 0x8000) != 0 }
 }
 
+/// ── 鼠标「双键双击」触发（chord）──
+/// 左右键各按两下（可“左右同按两次”，也可快速交替 左右左右）→ 触发/关闭画布待命。
+/// 待命期间拖动窗口 → 画布实时高亮 → 松手吸附；与右键/Alt 不冲突。
+static CHORD_ARMED_UNTIL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static CHORD_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+struct ChordState {
+    chords: std::collections::VecDeque<u64>,
+    swallow_lup: bool,
+    swallow_rup: bool,
+}
+static CHORD_ST: std::sync::Mutex<ChordState> = std::sync::Mutex::new(ChordState {
+    chords: std::collections::VecDeque::new(),
+    swallow_lup: false,
+    swallow_rup: false,
+});
+
+#[inline]
+fn chord_is_armed() -> bool {
+    let until = CHORD_ARMED_UNTIL.load(Ordering::Relaxed);
+    until != 0 && unsafe { win::GetTickCount64() } < until
+}
+
+fn chord_toggle_arm(hc: &HookCfg, now: u64) {
+    let until = CHORD_ARMED_UNTIL.load(Ordering::Relaxed);
+    if until != 0 && now < until {
+        CHORD_ARMED_UNTIL.store(0, Ordering::Relaxed);
+        logln("[chord] 双键双击 -> 关闭画布");
+    } else {
+        let ms = hc.chord_armed_ms.max(1000);
+        CHORD_ARMED_UNTIL.store(now + ms, Ordering::Relaxed);
+        logln(&format!("[chord] 双键双击 -> 触发画布（{ms}ms 内拖窗口松手吸附）"));
+    }
+    CHORD_SEQ.fetch_add(1, Ordering::Relaxed);
+}
+
+/// 鼠标按下时调用：统计「双键双击」（左右键各按两下）。
+/// 返回 true = 本次按下要吞掉（避免系统双击/右键菜单等副作用）。
+fn chord_guard(is_right: bool, now: u64, hc: &HookCfg, other_down: bool) -> bool {
+    let Ok(mut st) = CHORD_ST.lock() else {
+        return false;
+    };
+    let window = hc.chord_gap_ms.max(200);
+    while st.chords.front().map_or(false, |&t| now.saturating_sub(t) > window) {
+        st.chords.pop_front();
+    }
+    if other_down {
+        // 另一个键还按着 → 这是一次「双键」按压
+        st.chords.push_back(now);
+        if is_right {
+            // L 先按（已放行）：吞掉 R 按下/抬起，避免弹右键菜单
+            st.swallow_rup = true;
+        } else {
+            // R 先按（已放行）：吞掉 L 按下/抬起和随后的 R 抬起
+            st.swallow_lup = true;
+            st.swallow_rup = true;
+        }
+        let complete = st.chords.len() >= 2;
+        if complete {
+            st.chords.clear();
+        }
+        drop(st);
+        if complete {
+            chord_toggle_arm(hc, now);
+        }
+        return true;
+    }
+    if !is_right && !st.chords.is_empty() {
+        // 窗口内已有一次「双键」按压：这次左键按下可能是第二轮的起点 → 整段吞掉
+        // （否则两次左键会被系统当成双击 → 标题栏最大化/还原）
+        st.swallow_lup = true;
+        return true;
+    }
+    false
+}
+
 fn pack(x: i32, y: i32) -> i64 {
     ((x as i64) << 32) | (y as u32 as i64)
 }
@@ -92,6 +168,9 @@ struct App {
     trig_prev_any: bool,
     /// 拖动中右键的上一次状态（右键按下边沿：二次右键关闭画布）
     rmb_prev: bool,
+    /// chord（双键双击）最近一次触发序号 & 画布是否以「待命」态显示
+    chord_seq: u64,
+    chord_shown: bool,
     hit: Option<usize>,
     trigger: Trigger,
     pause_until: Option<Instant>,
@@ -117,6 +196,10 @@ struct HookCfg {
     tab_handover_px: i32,
     /// 只要配置了触发键（含 right_click_too），标签条上的左键拖动就由我们接管成窗口拖动
     intercept_tabs: bool,
+    /// 触发方式 = 鼠标双键双击（chord）
+    chord_on: bool,
+    chord_gap_ms: u64,
+    chord_armed_ms: u64,
 }
 
 static HOOK_CFG: OnceLock<std::sync::RwLock<HookCfg>> = OnceLock::new();
@@ -132,6 +215,9 @@ fn hook_cfg() -> &'static std::sync::RwLock<HookCfg> {
             drag_threshold: 3,
             tab_handover_px: 10,
             intercept_tabs: false,
+            chord_on: false,
+            chord_gap_ms: 550,
+            chord_armed_ms: 8000,
         })
     })
 }
@@ -146,6 +232,9 @@ fn update_hook_cfg(cfg: &Config) {
         hc.drag_threshold = cfg.behavior.drag_threshold;
         hc.tab_handover_px = cfg.behavior.tab_handover_px;
         hc.intercept_tabs = cfg.trigger.vk().is_some() || cfg.trigger.right_click_too;
+        hc.chord_on = cfg.trigger.trigger() == Trigger::Chord;
+        hc.chord_gap_ms = cfg.trigger.chord_gap_ms;
+        hc.chord_armed_ms = cfg.trigger.chord_armed_ms;
     }
 }
 /// 自定义拖动（浏览器标签/自绘标题栏）：钩子线程直接移动窗口，不依赖应用自己的拖动逻辑
@@ -448,11 +537,24 @@ impl App {
             Trigger::Ctrl => vk_down(win::VK_CONTROL),
             Trigger::Shift => vk_down(win::VK_SHIFT),
             Trigger::RightClick => rmb_state(),
+            Trigger::Chord => chord_is_armed(),
             Trigger::None => false,
         };
         by_key
             || (self.cfg.trigger.right_click_too && self.trigger != Trigger::RightClick
                 && rmb_state())
+    }
+
+    fn show_chord_canvas(&mut self, mx: i32, my: i32) {
+        let (Some(work), zs) = (self.work, self.zones.clone()) else {
+            return;
+        };
+        let cfg = self.cfg.clone();
+        let scale = self.scale_hint();
+        let hit = zones::pick_nearest(&zs, mx, my, cfg.canvas.huge_zone_ratio, cfg.canvas.huge_zone_center_radius);
+        let canvas = self.ensure_canvas();
+        canvas.show(work, &zs, hit, &cfg, scale);
+        self.chord_shown = true;
     }
 
     fn tick(&mut self) {
@@ -560,6 +662,28 @@ impl App {
                 takeover_from_handed(mx, my);
             }
         }
+        // 双键双击（chord）触发：立即显示画布待命（无拖动时保持可见）；再双击或到期关闭
+        if self.trigger == Trigger::Chord {
+            let seq = CHORD_SEQ.load(Ordering::Relaxed);
+            let armed = chord_is_armed();
+            if seq != self.chord_seq {
+                self.chord_seq = seq;
+                if !armed && !self.pressed {
+                    self.chord_shown = false;
+                    if let Some(c) = self.canvas.as_mut() {
+                        c.hide();
+                    }
+                }
+            }
+            if armed && !self.pressed && !self.chord_shown {
+                self.show_chord_canvas(mx, my);
+            } else if !armed && self.chord_shown && !self.pressed {
+                self.chord_shown = false;
+                if let Some(c) = self.canvas.as_mut() {
+                    c.hide();
+                }
+            }
+        }
 
         if down && !self.pressed {
             self.on_down(mx, my);
@@ -658,7 +782,8 @@ impl App {
         // 触发键 / 右键按下边沿：第一次按下 → 武装并显示画布；
         // 再按一次（第二次右键点击 / 再次按触发键）→ 关闭画布，本次拖动不再吸附
         let rmb = rmb_state();
-        let rmb_rising = rmb && !self.rmb_prev;
+        // chord 模式下右键不参与拖动触发的开/关（避免和右键手势/截图冲突）
+        let rmb_rising = self.trigger != Trigger::Chord && rmb && !self.rmb_prev;
         self.rmb_prev = rmb;
         let trig_now = self.trigger_down();
         let trig_rising = trig_now && !self.trig_prev;
@@ -707,6 +832,7 @@ impl App {
         if let Some(c) = self.canvas.as_mut() {
             c.hide();
         }
+        self.chord_shown = false;
         if was_drag {
             logln(&format!(
                 "[drag] end hwnd={:#x} armed={armed} target={}",
@@ -738,6 +864,11 @@ impl App {
                     }
                 }
             }
+        }
+        if self.trigger == Trigger::Chord && was_drag && armed {
+            // 一次吸附用完 chord 待命（避免残留 armed 影响下一次拖动）
+            CHORD_ARMED_UNTIL.store(0, Ordering::Relaxed);
+            self.chord_shown = false;
         }
         self.pressed = false;
         self.dragging = false;
@@ -1124,6 +1255,15 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
             win::WM_LBUTTONDOWN => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
                 MOUSE_DOWN.store(true, Ordering::Relaxed);
+                if let Some(lock) = HOOK_CFG.get() {
+                    if let Ok(hc) = lock.read() {
+                        if hc.chord_on
+                            && chord_guard(false, win::GetTickCount64(), &hc, RMOUSE_DOWN.load(Ordering::Relaxed))
+                        {
+                            swallow = true;
+                        }
+                    }
+                }
                 let injected = info.flags & win::LLMHF_INJECTED != 0;
                 let synth = injected && win::GetTickCount64() < SYNTH_UNTIL.load(Ordering::Relaxed);
                 if !synth {
@@ -1160,6 +1300,17 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
             win::WM_LBUTTONUP => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
                 MOUSE_DOWN.store(false, Ordering::Relaxed);
+                if CHORD_ST
+                    .lock()
+                    .map(|mut s| {
+                        let v = s.swallow_lup;
+                        s.swallow_lup = false;
+                        v
+                    })
+                    .unwrap_or(false)
+                {
+                    swallow = true;
+                }
                 let was_tab = LDOWN_TAB.swap(false, Ordering::Relaxed);
                 LDOWN_HWND.store(0, Ordering::Relaxed);
                 HAND_HWND.store(0, Ordering::Relaxed);
@@ -1234,6 +1385,15 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
             win::WM_RBUTTONDOWN => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
                 RMOUSE_DOWN.store(true, Ordering::Relaxed);
+                if let Some(lock) = HOOK_CFG.get() {
+                    if let Ok(hc) = lock.read() {
+                        if hc.chord_on
+                            && chord_guard(true, win::GetTickCount64(), &hc, MOUSE_DOWN.load(Ordering::Relaxed))
+                        {
+                            swallow = true;
+                        }
+                    }
+                }
                 let injected = info.flags & win::LLMHF_INJECTED != 0;
                 let synth = injected && win::GetTickCount64() < SYNTH_UNTIL.load(Ordering::Relaxed);
                 if VERBOSE.load(Ordering::Relaxed) {
@@ -1289,6 +1449,17 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
             win::WM_RBUTTONUP => {
                 MOUSE_PACK.store(pack(info.pt.x, info.pt.y), Ordering::Relaxed);
                 RMOUSE_DOWN.store(false, Ordering::Relaxed);
+                if CHORD_ST
+                    .lock()
+                    .map(|mut s| {
+                        let v = s.swallow_rup;
+                        s.swallow_rup = false;
+                        v
+                    })
+                    .unwrap_or(false)
+                {
+                    swallow = true;
+                }
                 let injected = info.flags & win::LLMHF_INJECTED != 0;
                 let synth = injected && win::GetTickCount64() < SYNTH_UNTIL.load(Ordering::Relaxed);
                 if !synth {
@@ -2035,6 +2206,8 @@ fn main() {
         trig_disarmed: false,
         trig_prev_any: false,
         rmb_prev: false,
+        chord_seq: 0,
+        chord_shown: false,
         hit: None,
         pause_until: None,
         preview_until: None,
