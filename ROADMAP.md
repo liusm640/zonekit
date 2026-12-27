@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.3.14）
+# zonekit 路线图 / 状态（v0.3.15）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -79,6 +79,11 @@
 - [x] **冲突修复**（另一对话提交，审查通过）：右键吞键收窄为“左键起于标题栏/标签条或已接管拖动”；浮层窗口（Layered/Transparent/NoActivate、置顶工具窗）不作为拖动/标签条目标；顶部 42px 条带仅对带 `WS_CAPTION` 的窗口生效
 - [x] **主动更新 / 一键更新**：托盘菜单「一键更新（检查并升级）」（气泡反馈）；设置页「更新」卡片新增 **检查更新** / **一键更新** 按钮（`/api/update/check`、`/api/update/apply`）；`update::fetch_latest` + `update::update_now`
 - [x] 单测 11 项通过
+
+## 已完成（0.3.15）
+- [x] **顶部识别适配不同软件**：`in_drag_region` 里 `HTCAPTION` 命中即拖动区（不再限 42px 固定带，兼容各种标题栏高度）；HTCLIENT 自绘标题栏/标签条改成「DWM 可见顶 + `behavior.top_band_px`×DPI」判定（原来用 GetWindowRect 顶，含约 11px 不可见边框，150% DPI 下把 Chrome 标签条下半截切掉 → Alt/右键触发在某些软件失灵）
+- [x] `top_band_interceptable` 放宽为 `WS_CAPTION || WS_THICKFRAME`（仍排除 layered/transparent/noactivate/置顶工具窗）
+- [x] 新配置 `behavior.top_band_px`（默认 42 逻辑像素，12..200 可调；设置页「行为」有入口）
 
 ## 待办
 - [ ] 吸附动画 / 拖动中的更平滑反馈。

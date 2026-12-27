@@ -243,6 +243,8 @@ pub struct BehaviorCfg {
     /// 标签条上按左键后，移动超过多少像素才把拖拽交还浏览器做原生标签拖拽；
     /// 小于这个距离按「点击标签」处理（避免点击标签时手抖误触发拖动）
     pub tab_handover_px: i32,
+    /// 顶部「标题栏/标签条」判定带高（逻辑像素，按 DPI 缩放；原生 HTCAPTION 不受此限）
+    pub top_band_px: i32,
 }
 
 impl Default for BehaviorCfg {
@@ -260,6 +262,7 @@ impl Default for BehaviorCfg {
             disable_when_maximized: false,
             exclude_tool_windows: false,
             tab_handover_px: 10,
+            top_band_px: 42,
         }
     }
 }
@@ -413,6 +416,7 @@ pub fn sanitize(cfg: &mut Config) {
     cfg.behavior.redraw_debounce_ms = cfg.behavior.redraw_debounce_ms.min(500);
     cfg.behavior.drag_threshold = cfg.behavior.drag_threshold.clamp(1, 64);
     cfg.behavior.tab_handover_px = cfg.behavior.tab_handover_px.clamp(2, 64);
+    cfg.behavior.top_band_px = cfg.behavior.top_band_px.clamp(12, 200);
     cfg.update.check_interval_hours = cfg.update.check_interval_hours.clamp(1, 168);
 }
 

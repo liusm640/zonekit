@@ -115,6 +115,7 @@ struct HookCfg {
     exclude_tool_windows: bool,
     drag_threshold: i32,
     tab_handover_px: i32,
+    top_band_px: i32,
     /// 只要配置了触发键（含 right_click_too），标签条上的左键拖动就由我们接管成窗口拖动
     intercept_tabs: bool,
 }
@@ -131,6 +132,7 @@ fn hook_cfg() -> &'static std::sync::RwLock<HookCfg> {
             exclude_tool_windows: false,
             drag_threshold: 3,
             tab_handover_px: 10,
+            top_band_px: 42,
             intercept_tabs: false,
         })
     })
@@ -145,6 +147,7 @@ fn update_hook_cfg(cfg: &Config) {
         hc.exclude_tool_windows = cfg.behavior.exclude_tool_windows;
         hc.drag_threshold = cfg.behavior.drag_threshold;
         hc.tab_handover_px = cfg.behavior.tab_handover_px;
+        hc.top_band_px = cfg.behavior.top_band_px;
         hc.intercept_tabs = cfg.trigger.vk().is_some() || cfg.trigger.right_click_too;
     }
 }
@@ -815,8 +818,23 @@ unsafe fn top_band_interceptable(hwnd: win::HWND) -> bool {
         return false;
     }
     const WS_CAPTION: isize = 0x00C0_0000;
+    const WS_THICKFRAME: isize = 0x0004_0000;
     let style = win::GetWindowLongPtrW(hwnd, win::GWL_STYLE);
-    style & WS_CAPTION != 0
+    // 带标准标题栏或可调边框的普通窗口（各软件自绘标题栏样式不同，不再限定必须 WS_CAPTION）
+    style & (WS_CAPTION | WS_THICKFRAME) != 0
+}
+
+/// 顶部带区间 (上界, 下界)：上界取 DWM 可见顶（不含窗口矩形里的不可见边框），
+/// 下界 = 上界 + behavior.top_band_px × DPI。不同软件标题栏/标签条高度不同，带高可调。
+unsafe fn top_band_limits(hwnd: win::HWND, hc: &HookCfg) -> (i32, i32) {
+    let top = snap::visible_rect(hwnd)
+        .map(|r| r.t)
+        .or_else(|| snap::window_rect(hwnd).map(|r| r.t))
+        .unwrap_or(0);
+    let dpi = win::GetDpiForWindow(hwnd);
+    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
+    let band = (hc.top_band_px.max(8) as f64 * scale).round() as i32;
+    (top, top + band)
 }
 
 /// (x,y) 是否落在窗口顶部「浏览器标签条」上（HTCLIENT 且位于顶部条带内）
@@ -836,14 +854,8 @@ unsafe fn tab_strip_at(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool {
     if !top_band_interceptable(hwnd) {
         return false;
     }
-    let mut rc = win::RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if win::GetWindowRect(hwnd, &mut rc) == 0 {
-        return false;
-    }
-    let dpi = win::GetDpiForWindow(hwnd);
-    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
-    let band = (42.0 * scale).round() as i32;
-    if y < rc.top || y > rc.top + band {
+    let (btop, bbot) = top_band_limits(hwnd, &hc);
+    if y < btop || y > bbot {
         return false;
     }
     let lp = (((y as isize) & 0xFFFF) << 16) | ((x as isize) & 0xFFFF);
@@ -869,28 +881,21 @@ unsafe fn in_drag_region(hwnd: win::HWND, x: i32, y: i32, hc: &HookCfg) -> bool 
     if is_overlay_window(hwnd) {
         return false;
     }
-    let mut rc = win::RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if win::GetWindowRect(hwnd, &mut rc) == 0 {
-        return false;
-    }
-    let dpi = win::GetDpiForWindow(hwnd);
-    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
-    let band = (42.0 * scale).round() as i32;
-    if y < rc.top || y > rc.top + band {
-        return false;
-    }
     let lp = (((y as isize) & 0xFFFF) << 16) | ((x as isize) & 0xFFFF);
     let mut ht: usize = 0;
     let r = win::SendMessageTimeoutW(hwnd, win::WM_NCHITTEST, 0, lp, win::SMTO_ABORTIFHUNG, 30, &mut ht);
     if r == 0 {
         return false;
     }
-    let in_caption = ht == win::HTCAPTION as usize;
-    let in_tab_strip = ht == win::HTCLIENT as usize
-        && y >= rc.top
-        && y <= rc.top + band
-        && top_band_interceptable(hwnd);
-    in_caption || in_tab_strip
+    if ht == win::HTCAPTION as usize {
+        // 原生标题栏：Windows 命中测试已判为 caption → 直接是拖动区（不限固定带高，适配不同软件标题栏）
+        return true;
+    }
+    if ht == win::HTCLIENT as usize && top_band_interceptable(hwnd) {
+        let (btop, bbot) = top_band_limits(hwnd, &hc);
+        return y >= btop && y <= bbot;
+    }
+    false
 }
 
 /// 当前是否按着触发键（右键或配置的键）
@@ -1042,14 +1047,8 @@ unsafe fn try_tab_drag(hwnd: win::HWND, info: &win::MSLLHOOKSTRUCT) -> bool {
     if !top_band_interceptable(hwnd) {
         return false;
     }
-    let mut rc = win::RECT { left: 0, top: 0, right: 0, bottom: 0 };
-    if win::GetWindowRect(hwnd, &mut rc) == 0 {
-        return false;
-    }
-    let dpi = win::GetDpiForWindow(hwnd);
-    let scale = if dpi == 0 { 1.0 } else { dpi as f64 / 96.0 };
-    let band = (42.0 * scale).round() as i32;
-    if y < rc.top || y > rc.top + band {
+    let (btop, bbot) = top_band_limits(hwnd, &hc);
+    if y < btop || y > bbot {
         return false;
     }
     let lp = (((y as isize) & 0xFFFF) << 16) | ((x as isize) & 0xFFFF);
