@@ -332,7 +332,15 @@ fn pump_synth_click() {
     } else {
         win::MOUSEEVENTF_LEFTUP
     };
-    if st == 1 {
+    if SYNTH_KIND.load(Ordering::Relaxed) == 1 {
+        // 左键点击回放：down 与 up 必须在同一拍紧挨着发，不能中间隔 45ms。
+        // 否则用户点完标签马上移动鼠标，浏览器会以为左键还按着 → 把标签页拖起来。
+        unsafe {
+            win::mouse_event(win::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+            win::mouse_event(win::MOUSEEVENTF_LEFTUP, 0, 0, 0, 0);
+        }
+        SYNTH_PENDING.store(0, Ordering::Relaxed);
+    } else if st == 1 {
         unsafe { win::mouse_event(down, 0, 0, 0, 0) };
         SYNTH_PENDING.store(2, Ordering::Relaxed);
         SYNTH_AT.store(now + 45, Ordering::Relaxed);

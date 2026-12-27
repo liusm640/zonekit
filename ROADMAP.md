@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.3.17）
+# zonekit 路线图 / 状态（v0.3.18）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -92,6 +92,9 @@
 ## 已完成（0.3.17）
 - [x] **snap_to 改成严格精确收敛**：每次 SetWindowPos 后重测 DWM 可见边框，只有「可见边框 == zone（0 偏差）」才算成功；去掉旧的「偏差 ≤2px 就认成功 / 修正一枪不验证」——那个会静默留下 1~2px 缝隙（RDP 会话 150% DPI 下底部 2px 缝隙的成因）。做不到精确贴满就如实 `[miss] snap diag`（带实测偏差），不再假装成功
 - [x] 实测定位：Windows App (`TscShellContainerClass`) 窗口尺寸被它自己的远端会话分辨率卡死（会话 1916x2041 → 窗口最大 1920x2088；SetWindowPos / MoveWindow / 真实鼠标拖边框 / ShowWindow maximize 全部停在 1920x2088）。所以比左半（1920）更宽的分区（2304/3840）它铺不满，属 Windows App 自身限制，不是吸附算法
+
+## 已完成（0.3.18）
+- [x] **修「点一下浏览器标签、随后移动鼠标就把标签拖起来」**：标签条点击回放原来是 LEFTDOWN → 等 45ms → LEFTUP（`pump_synth_click`），这 45ms 里用户正常移动鼠标时浏览器以为左键还按着 → 开始原生标签拖拽。现在左键点击的 down/up 同一拍紧挨着发（右键回放保持不变）
 
 ## 待办
 - [ ] 吸附动画 / 拖动中的更平滑反馈。
