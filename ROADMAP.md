@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.3.16）
+# zonekit 路线图 / 状态（v0.3.17）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -88,6 +88,10 @@
 ## 已完成（0.3.16）
 - [x] **远程桌面客户端（Windows App / msrdc、mstsc，class TscShellContainerClass）不再把 client 顶部 42px×DPI 当标签条**：它的 client 区是远端桌面画面，按 42px 带会把 Windows App 的“顶部”识别范围撑出真实标题栏之外（把远端画面顶部误当顶部带）。现在这类窗口只认原生 `HTCAPTION`（标题栏 0..~28 DIP），不再走 HTCLIENT 顶部带
 - [x] 仍然保留 0.3.15 的：HTCAPTION 不限带高；普通窗口 HTCLIENT 顶部带以 DWM 可见顶为界；`behavior.top_band_px` 可调
+
+## 已完成（0.3.17）
+- [x] **snap_to 改成严格精确收敛**：每次 SetWindowPos 后重测 DWM 可见边框，只有「可见边框 == zone（0 偏差）」才算成功；去掉旧的「偏差 ≤2px 就认成功 / 修正一枪不验证」——那个会静默留下 1~2px 缝隙（RDP 会话 150% DPI 下底部 2px 缝隙的成因）。做不到精确贴满就如实 `[miss] snap diag`（带实测偏差），不再假装成功
+- [x] 实测定位：Windows App (`TscShellContainerClass`) 窗口尺寸被它自己的远端会话分辨率卡死（会话 1916x2041 → 窗口最大 1920x2088；SetWindowPos / MoveWindow / 真实鼠标拖边框 / ShowWindow maximize 全部停在 1920x2088）。所以比左半（1920）更宽的分区（2304/3840）它铺不满，属 Windows App 自身限制，不是吸附算法
 
 ## 待办
 - [ ] 吸附动画 / 拖动中的更平滑反馈。

@@ -75,73 +75,65 @@ pub fn snap_to(hwnd: win::HWND, zone: Rect) -> bool {
     let h = zone.b - zone.t + mt + mb;
     let flags = win::SWP_NOZORDER | win::SWP_NOACTIVATE;
 
-    let fits = |hwnd: win::HWND| -> bool {
-        match visible_rect(hwnd) {
-            Some(v) => {
-                (v.l - zone.l).abs() <= 2
-                    && (v.t - zone.t).abs() <= 2
-                    && (v.r - zone.r).abs() <= 2
-                    && (v.b - zone.b).abs() <= 2
-            }
-            None => false,
+    // 严格收敛：每一步都重新量 DWM 可见边框，只有「可见边框 == zone（0 偏差）」才算成功。
+    // 旧逻辑「偏差 ≤2px 就认成功、修正一枪后不验证」会在 RDP/150% DPI 取整或窗口自身限制时
+    // 静默留下 1~2px 缝隙（底部 2px 缝隙就是这么来的）。现在必须精确贴满，做不到就如实报 miss。
+    let mut cx = x;
+    let mut cy = y;
+    let mut cw = w;
+    let mut ch = h;
+    let mut last: Option<(i32, i32, i32, i32)> = None;
+    let mut applied = 0u32;
+    for attempt in 0..8 {
+        let f = if attempt >= 3 { flags | 0x0020 } else { flags }; // 3 次后带 SWP_FRAMECHANGED
+        let ok = unsafe { win::SetWindowPos(hwnd, 0, cx, cy, cw, ch, f) };
+        if ok == 0 {
+            break;
         }
-    };
-
-    // 第一枪：同步设置（ASYNC 会让校验来不及）
-    let ok = unsafe { win::SetWindowPos(hwnd, 0, x, y, w, h, flags) };
-    if ok != 0 {
-        // 对齐到 2px 内就算成功；若还差 1-2px（系统对自己画的边框/最高尺寸有取整），
-        // 按实测可见边框的偏差再微调一次，尽量做到 0 缝隙（0..100% 分区贴满屏幕）。
-        if let Some(v) = visible_rect(hwnd) {
-            let dl = zone.l - v.l;
-            let dt = zone.t - v.t;
-            let dr = zone.r - v.r;
-            let db = zone.b - v.b;
-            if dl == 0 && dt == 0 && dr == 0 && db == 0 {
-                return true;
-            }
-            if dl.abs() <= 2 && dt.abs() <= 2 && dr.abs() <= 2 && db.abs() <= 2 {
-                unsafe {
-                    win::SetWindowPos(
-                        hwnd,
-                        0,
-                        x - dl,
-                        y - dt,
-                        w + dr - dl,
-                        h + db - dt,
-                        flags,
-                    );
-                }
-                return true;
-            }
+        applied += 1;
+        // 第一枪后给 DWM 一点时间刷新可见边框，之后每次 12ms
+        std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 { 15 } else { 12 }));
+        let Some(v) = visible_rect(hwnd) else { break };
+        let dl = zone.l - v.l;
+        let dt = zone.t - v.t;
+        let dr = zone.r - v.r;
+        let db = zone.b - v.b;
+        last = Some((dl, dt, dr, db));
+        if dl == 0 && dt == 0 && dr == 0 && db == 0 {
+            return true;
         }
+        // 偏差只在小范围内才按实测修正；大偏差说明窗口没跟上请求（被自身尺寸上限拦住），停止硬试
+        if dl.abs() > 6 || dt.abs() > 6 || dr.abs() > 6 || db.abs() > 6 {
+            break;
+        }
+        cx -= dl;
+        cy -= dt;
+        cw += dr - dl;
+        ch += db - dt;
     }
 
-    // 有些 IM/自绘窗口会按自己的锚点改回去：先只改尺寸，再改位置，两枪落地
+    // 兜底：先只改尺寸、再改位置（少数 IM/自绘窗口会按自己的锚点改回去）
     unsafe {
-        win::SetWindowPos(hwnd, 0, wr.l, wr.t, w, h, flags);
-        win::SetWindowPos(hwnd, 0, x, y, w, h, flags);
+        win::SetWindowPos(hwnd, 0, wr.l, wr.t, cw, ch, flags);
+        win::SetWindowPos(hwnd, 0, cx, cy, cw, ch, flags | 0x0020);
     }
-    if fits(hwnd) {
-        return true;
+    applied += 2;
+    std::thread::sleep(std::time::Duration::from_millis(15));
+    if let Some(v) = visible_rect(hwnd) {
+        if v.l == zone.l && v.t == zone.t && v.r == zone.r && v.b == zone.b {
+            return true;
+        }
     }
-    // 最后一招：带上 SWP_FRAMECHANGED，让窗口重算非客户区（少数自绘窗需要这个信号）
-    unsafe {
-        win::SetWindowPos(hwnd, 0, x, y, w, h, flags | 0x0020);
-    }
-    let ok = fits(hwnd);
-    if !ok {
-        // 诊断：UIPI(err=5) / 子窗口 / 最小尺寸 / 自绘拒绝
-        let err = unsafe { win::GetLastError() };
-        let style = unsafe { win::GetWindowLongPtrW(hwnd, win::GWL_STYLE) };
-        let ex = unsafe { win::GetWindowLongPtrW(hwnd, win::GWL_EXSTYLE) };
-        let cur = visible_rect(hwnd).map(|r| (r.l, r.t, r.w(), r.h()));
-        crate::logln(&format!(
-            "[miss] snap diag err={err} style={style:#x} ex={ex:#x} cur={cur:?} want=({},{},{},{})",
-            zone.l, zone.t, zone.w(), zone.h()
-        ));
-    }
-    ok
+    // 失败：打诊断（含实测偏差），让日志能看见，而不是假装贴上了
+    let err = unsafe { win::GetLastError() };
+    let style = unsafe { win::GetWindowLongPtrW(hwnd, win::GWL_STYLE) };
+    let ex = unsafe { win::GetWindowLongPtrW(hwnd, win::GWL_EXSTYLE) };
+    let cur = visible_rect(hwnd).map(|r| (r.l, r.t, r.r, r.b));
+    crate::logln(&format!(
+        "[miss] snap diag err={err} style={style:#x} ex={ex:#x} cur={cur:?} want=({},{},{},{}) last={last:?} tries={applied}",
+        zone.l, zone.t, zone.r, zone.b
+    ));
+    false
 }
 
 /// 点到标题栏时可能命中的是「装饰层」popup（企业微信的 TitleBarWindow、各种 PerryShadowWnd）：
