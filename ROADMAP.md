@@ -1,4 +1,4 @@
-# zonekit 路线图 / 状态（v0.3.15）
+# zonekit 路线图 / 状态（v0.3.16）
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`
@@ -84,6 +84,10 @@
 - [x] **顶部识别适配不同软件**：`in_drag_region` 里 `HTCAPTION` 命中即拖动区（不再限 42px 固定带，兼容各种标题栏高度）；HTCLIENT 自绘标题栏/标签条改成「DWM 可见顶 + `behavior.top_band_px`×DPI」判定（原来用 GetWindowRect 顶，含约 11px 不可见边框，150% DPI 下把 Chrome 标签条下半截切掉 → Alt/右键触发在某些软件失灵）
 - [x] `top_band_interceptable` 放宽为 `WS_CAPTION || WS_THICKFRAME`（仍排除 layered/transparent/noactivate/置顶工具窗）
 - [x] 新配置 `behavior.top_band_px`（默认 42 逻辑像素，12..200 可调；设置页「行为」有入口）
+
+## 已完成（0.3.16）
+- [x] **远程桌面客户端（Windows App / msrdc、mstsc，class TscShellContainerClass）不再把 client 顶部 42px×DPI 当标签条**：它的 client 区是远端桌面画面，按 42px 带会把 Windows App 的“顶部”识别范围撑出真实标题栏之外（把远端画面顶部误当顶部带）。现在这类窗口只认原生 `HTCAPTION`（标题栏 0..~28 DIP），不再走 HTCLIENT 顶部带
+- [x] 仍然保留 0.3.15 的：HTCAPTION 不限带高；普通窗口 HTCLIENT 顶部带以 DWM 可见顶为界；`behavior.top_band_px` 可调
 
 ## 待办
 - [ ] 吸附动画 / 拖动中的更平滑反馈。

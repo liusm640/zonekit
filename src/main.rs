@@ -817,6 +817,17 @@ unsafe fn top_band_interceptable(hwnd: win::HWND) -> bool {
     if is_overlay_window(hwnd) {
         return false;
     }
+    // 远程桌面客户端（Windows App/msrdc、mstsc）的 client 区是「远端桌面画面」，
+    // 不是浏览器标签条：只认它的原生 caption（HTCAPTION），不能把 client 顶部 42px×DPI 当标签条，
+    // 否则会「超出范围」把远端画面顶部当成 Windows App 自己的顶部。
+    let cls = snap::class_name(hwnd);
+    if cls == "TscShellContainerClass" {
+        return false;
+    }
+    let proc_name = snap::proc_name(hwnd);
+    if proc_name.eq_ignore_ascii_case("msrdc.exe") || proc_name.eq_ignore_ascii_case("mstsc.exe") {
+        return false;
+    }
     const WS_CAPTION: isize = 0x00C0_0000;
     const WS_THICKFRAME: isize = 0x0004_0000;
     let style = win::GetWindowLongPtrW(hwnd, win::GWL_STYLE);
