@@ -7,10 +7,10 @@ English: [README.en.md](README.en.md)
 ## 安装
 
 ### 方式一：安装器（推荐）
-下载 Releases 里的 `ZoneKit-Setup-0.2.0.exe`，双击安装（每用户安装，无需管理员；注册登录自启任务）。
+下载 Releases 里的 `ZoneKit-Setup-0.3.20.exe`，双击安装（每用户安装，无需管理员；注册登录自启任务）。
 
 ### 方式二：便携包（zip）
-1. 解压 `ZoneKit-0.2.0-win-x64-portable.zip`
+1. 解压 `ZoneKit-0.3.20-win-x64-portable.zip`
 2. 在**管理员 PowerShell** 里运行：
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1
