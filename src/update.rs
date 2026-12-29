@@ -1,16 +1,21 @@
-//! 自动更新：定期检查 GitHub Release 是否有新版本，下载便携包里的 zonekit.exe，
+//! 自动更新（默认关闭，[update] enabled = false）：定期检查 GitHub Release 是否有新版本，下载便携包里的 zonekit.exe，
 //! 通过一个隐藏的 PowerShell 脚本替换当前 exe 并拉起新实例（走 zonekit.takeover 接管）。
 //!
 //! - 触发：启动约 25 秒后检查一次，之后每 `update.check_interval_hours` 小时检查一次
-//! - 开关：`[update] enabled = true`（默认开启）；设置页「自动更新」可关
-//! - 网络：调用系统自带 `curl.exe` 访问 api.github.com（失败下次重试）
+//! - 开关：`[update] enabled = false`（默认关闭）；设置页「自动更新」可手动打开
+//! - 网络：调用系统自带 `curl.exe` 访问 api.github.com（失败下次重试）；所有子进程都用
+//!   CREATE_NO_WINDOW 启动，GUI 进程下也不会弹黑框
 
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
 const REPO: &str = "liusm640/zonekit";
 const API_LATEST: &str = "https://api.github.com/repos/liusm640/zonekit/releases/latest";
+/// GUI 子系统进程直接起控制台子进程（curl/tar/powershell）会弹可见黑框；
+/// 更新检查/下载/解包/替换全部带这个标志，静默执行。
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 pub struct UpdateInfo {
     pub version: String,
@@ -73,6 +78,7 @@ pub fn fetch_latest() -> Result<LatestInfo, String> {
             "Accept: application/vnd.github+json",
             API_LATEST,
         ])
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map_err(|e| format!("curl: {e}"))?;
     if !out.status.success() {
@@ -174,6 +180,7 @@ pub fn apply(info: &UpdateInfo) -> Result<(), String> {
         ])
         .arg(&zip)
         .arg(&info.zip_url)
+        .creation_flags(CREATE_NO_WINDOW)
         .status()
         .map_err(|e| format!("curl: {e}"))?;
     if !st.success() {
@@ -200,6 +207,7 @@ pub fn apply(info: &UpdateInfo) -> Result<(), String> {
             .arg("-C")
             .arg(&extract)
             .arg("zonekit.exe")
+            .creation_flags(CREATE_NO_WINDOW)
             .status()
             .map(|s| s.success())
             .unwrap_or(false);
@@ -219,6 +227,7 @@ pub fn apply(info: &UpdateInfo) -> Result<(), String> {
             ])
             .arg(&zip)
             .arg(&extract)
+            .creation_flags(CREATE_NO_WINDOW)
             .status();
         extracted = new_exe.exists();
     }
@@ -237,8 +246,6 @@ pub fn apply(info: &UpdateInfo) -> Result<(), String> {
     let script = root.join("apply-update.ps1");
     let ulog = root.join("update.log");
     std::fs::write(&script, APPLY_PS1).map_err(|e| format!("write ps1: {e}"))?;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     Command::new("powershell.exe")
         .args([
             "-NoProfile",

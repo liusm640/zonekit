@@ -16,13 +16,15 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 # uninstall: powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 ```
 
-## Auto-update (enabled by default)
+## Auto-update (disabled by default)
 
-`[update] enabled = true`, `check_interval_hours = 6`. About 25 seconds after start (then every N hours) ZoneKit queries the
+`[update] enabled = false`, `check_interval_hours = 6`. Turn it on manually in the settings page → 更新 / Update card.
+When enabled, about 25 seconds after start (then every N hours) ZoneKit queries the
 latest GitHub Release (`api.github.com/repos/liusm640/zonekit/releases/latest`) with the system `curl.exe`. When a newer
 version is found it downloads the portable zip, extracts `zonekit.exe` (via `tar.exe`), and a hidden PowerShell script
 renames the running exe, copies the new one in place, creates `zonekit.takeover`, starts the new instance (which takes over
-and terminates the old ones) and restarts the watchdog (`--watchdog`). Turn it off in the settings page → 更新 / Update card.
+and terminates the old ones) and restarts the watchdog (`--watchdog`). Every updater child process (curl / tar / PowerShell)
+is started with `CREATE_NO_WINDOW`, so no console window flashes.
 `zonekit.exe --update-check` checks manually; the tray "检查更新" item still opens the Releases page.
 
 ## Settings UI

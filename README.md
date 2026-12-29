@@ -30,6 +30,9 @@ English: [README.en.md](README.en.md)
 
 ## 主动更新（一键更新）
 
+- **自动更新默认关闭**（`[update] enabled = false`）；要自动更新时到设置页「更新」卡片手动打开。
+- 所有更新相关子进程（`curl.exe` / `tar.exe` / 替换脚本 PowerShell）都以 `CREATE_NO_WINDOW` 启动，
+  后台检查或手动一键更新都不会弹命令框。
 - 托盘右键菜单 → **一键更新（检查并升级）**：后台查 GitHub 最新 Release → 有新版就下载 portable zip 并替换 exe + 接管重启；结果会有托盘气泡（已是最新 / 正在升级 / 失败原因）。
 - 设置页「更新」卡片 → **检查更新**（显示 当前 vX · 最新 vY）与 **一键更新**（`POST /api/update/apply`，后台执行同一套升级流程）。
 - 命令行 `zonekit.exe --update-check` 仍可只检查不升级。
@@ -44,17 +47,19 @@ English: [README.en.md](README.en.md)
 
 右键「触发键」不再只依赖低级鼠标钩子记的状态：`trigger_down()` / 画布边沿判断 / 标签条拖拽接管同时读
 `GetAsyncKeyState(VK_RBUTTON)`（与 Alt 等触发键同一来源）。RDP 里拖动窗口途中按右键时，即使钩子没收到右键按下，
-也会通过物理键状态武装画布；浏览器标签拖拽已交还（HANDED）时也由 tick 轮询触发键完成 Esc 取消+接管。
+也会通过物理键状态武装画布；浏览器标签拖拽已交还（HANDED）时也由 tick 轮询触发键：
+还没撕出 → Esc 取消并接管原窗口；已撕出成新窗口 → 不发 Esc（避免回并），只显示画布并在松手时吸附新窗口。
+作为触发键的右键按下/抬起都会吞掉，拖动结束不会补弹页面右键菜单。
 `getattr` verbose 日志会打 `[hook] RDOWN ... inj= ldown= handed=` 方便排查。
 
 ## 自动更新
 
-默认开启（`[update] enabled = true`，设置页「更新」卡片可开关，并可调 `check_interval_hours`，默认 6 小时）：
+**默认关闭**（`[update] enabled = false`，设置页「更新」卡片可手动打开，并可调 `check_interval_hours`，默认 6 小时）：
 程序启动约 25 秒后查一次 GitHub 最新 Release（`api.github.com/repos/liusm640/zonekit/releases/latest`），之后按间隔复查。
 发现版本号比当前新 → 下载便携包 zip → `tar.exe` 解出 `zonekit.exe` → 隐藏 PowerShell 脚本把正在运行的 exe 改名、放上新 exe、
 写 `zonekit.takeover` 标记并拉起新实例（新实例接管并结束旧进程），再重新拉起 `--watchdog` 守护。
 日志：`zonekit.log` 里的 `[update] ...` 以及 `%LOCALAPPDATA%\zonekit\update\update.log`。
-检查/下载用系统自带 `curl.exe`，失败下次重试；不想自动升级时到设置页「更新」里关掉开关即可。
+检查/下载用系统自带 `curl.exe`，失败下次重试；所有更新子进程都用 `CREATE_NO_WINDOW` 启动，不弹命令框。要自动更新时到设置页「更新」里打开开关。
 `zonekit.exe --update-check` 可手动检查一次；托盘「检查更新」仍打开 Releases 页面。
 
 ## 画布与分区按工作区（不含任务栏）
@@ -78,10 +83,14 @@ Chrome / Edge / Electron 等自绘标题栏窗口，标题栏上画的是「标�
 ZoneKit 会盯着**标签条（窗口顶部 ≈42px × DPI 且命中 `HTCLIENT`）上的左键按下**：
 
 - **左键拖标签、全程不按触发键 → 浏览器原生标签拖拽**（拖动排序、撕下成新窗口照常可用）。
-  移动超过很小的阈值后，ZoneKit 把这次按下交还给浏览器（在当前光标位置补一个左键按下），之后由浏览器自己拖到松手。
+  移动超过很小的阈值后，ZoneKit 把这次按下交还给浏览器：在**最初按下的标签位置**补一个左键按下、再把光标移回当前
+  位置（快速拖动时当前光标可能已离开标签条，按当前位置补发会导致“拖不动标签”），之后由浏览器自己拖到松手。
 - **拖动途中按下触发键**（右键 / Alt / Shift，含交还之前就按下）→ ZoneKit 先给浏览器窗口 Post `Esc` 取消它的标签拖拽
   （标签会回到原窗口，Edge 实测有效），再接管为自定义窗口拖动（`SetWindowPos` 跟随光标），画布显示、松手吸附。
   触发键在左键按下时就已按住 → 直接自定义拖动（不会交还浏览器）。
+- **标签已经撕出成独立新窗口后再按触发键**（右键 / Alt / Shift）→ 不再给新窗口发 `Esc`（Edge/Chrome 收到 `Esc`
+  会把刚撕出的标签页收回原窗口，导致“浏览器又恢复了”）；保持浏览器原生拖拽新窗口，ZoneKit 只显示画布，
+  松手时把新窗口吸附到选区（原窗口不动、标签不合并）。触发键的右键按下/抬起都已吞掉，不弹菜单。
 - **只点击标签不拖动**：补发一次普通左键点击，标签照常切换（`behavior.tab_handover_px`，默认 10px：移动小于它算点击，不会误触发拖动）。
 - **右键触发**（`trigger.key = "right_click"` 或 `right_click_too = true`）：按住右键拖标签条 / 标题栏 → 移动窗口并吸附；
   只按右键不移动时，抬起后补发一次右键点击，标签右键菜单照常弹出（拖动中不弹菜单）。

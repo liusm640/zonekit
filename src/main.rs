@@ -169,6 +169,9 @@ static RMB_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize
 static RMB_DRAGGING: AtomicBool = AtomicBool::new(false);
 /// 右键按下时是否落在可拖动区域（标题栏/标签条）：是则在按下时吞掉、抬起时补发右键点击
 static RMB_CANDIDATE: AtomicBool = AtomicBool::new(false);
+/// 右键按下已被当成拖动触发键吞掉：配套的右键抬起也要吞掉，否则 DefWindowProc 会由
+/// WM_RBUTTONUP 合成 WM_CONTEXTMENU，松手后浏览器弹出页面右键菜单
+static SWALLOW_RUP: AtomicBool = AtomicBool::new(false);
 /// 左键按下落在浏览器标签条时记录（用于「左键拖标签 + 中途右键触发」接管）
 static LDOWN_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 static LDOWN_POS: AtomicI64 = AtomicI64::new(0);
@@ -181,6 +184,14 @@ static HANDED: AtomicBool = AtomicBool::new(false);
 static HANDOVER_REQ: AtomicBool = AtomicBool::new(false);
 /// 交还前的原始窗口句柄（接管时用）
 static HAND_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// 最近一次自定义拖动的目标窗口（松手吸附用：撕出标签后目标可能是新窗口，不再是 App 最初按下的旧窗口）
+static DRAG_LAST_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// 最近一次自定义拖动是否真的移动过（true 才在松手时吸附；纯点击不算拖动）
+static LAST_DRAG_MOVED: AtomicBool = AtomicBool::new(false);
+/// 接管时给 App 补记触发时间（右键按得很快 / tick 没采到时也不会丢掉吸附资格）
+static TAKEOVER_ARMED: AtomicBool = AtomicBool::new(false);
+/// 浏览器标签已撕出成独立新窗口：接管后的拖动/吸附目标改成的这个新窗口（0 = 未撕出）
+static HAND_DETACHED: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 /// 合成点击的类型：1=左键 2=右键
 static SYNTH_KIND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(1);
 static SYNTH_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -305,14 +316,59 @@ fn app() -> &'static Mutex<App> {
         .expect("app not initialized")
 }
 
+/// 鼠标绝对移动到 (x, y)（虚拟桌面坐标，支持负坐标的多显示器布局）。
+/// 走 mouse_event 的注入 MOVE 事件：会正常进入输入队列、经过钩子并送到浏览器。
+unsafe fn mouse_move_abs(x: i32, y: i32) {
+    let vx = win::GetSystemMetrics(win::SM_XVIRTUALSCREEN);
+    let vy = win::GetSystemMetrics(win::SM_YVIRTUALSCREEN);
+    let vw = win::GetSystemMetrics(win::SM_CXVIRTUALSCREEN).max(2);
+    let vh = win::GetSystemMetrics(win::SM_CYVIRTUALSCREEN).max(2);
+    let nx = ((x - vx) as i64 * 65535 / (vw as i64 - 1)).clamp(0, 65535) as u32;
+    let ny = ((y - vy) as i64 * 65535 / (vh as i64 - 1)).clamp(0, 65535) as u32;
+    win::mouse_event(
+        win::MOUSEEVENTF_MOVE | win::MOUSEEVENTF_ABSOLUTE | win::MOUSEEVENTF_VIRTUALDESK,
+        nx,
+        ny,
+        0,
+        0,
+    );
+}
+
 /// 分两拍补发一次点击（down → 约 40ms → up）
 fn pump_synth_click() {
     if HANDOVER_REQ.swap(false, Ordering::Relaxed) {
-        // 没有触发键、用户在标签条上开始拖动：补一个左键按下，把标签拖拽交还给浏览器
+        // 没有触发键、用户在标签条上开始拖动：补一个左键按下，把标签拖拽交还给浏览器。
+        // 必须在**最开始按下的标签位置**补发：用户拖得快时，当前光标可能已经离开标签条甚至
+        // 离开窗口，按当前位置补发浏览器不会把它当标签拖拽，表现就是“标签很难拖动”。
+        // 所以：先把光标移回原按下点补 LEFTDOWN，再立刻移回用户当前光标位置（Edge 已收到
+        // 按下并捕获鼠标，随后的 MOVE 会让它从原标签开始原生拖拽）。
         let now = unsafe { win::GetTickCount64() };
         SYNTH_UNTIL.store(now + 1500, Ordering::Relaxed);
-        unsafe { win::mouse_event(win::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0) };
-        logln("[drag] tab press handed to browser (native tab drag)");
+        // MOUSE_DOWN 由本进程的钩子维护（LDOWN 置 true、LUP 置 false），对物理输入和
+        // 注入输入都一致；不要用 GetAsyncKeyState(VK_LBUTTON)（注入的 mouse_event 在
+        // 另一进程里未必反映为按下，会让自动化测试/远程工具里的交接全部被跳过）。
+        if !HANDED.load(Ordering::Relaxed) || !MOUSE_DOWN.load(Ordering::Relaxed) {
+            // 按下→移动→松手全落在同一个 tick（<16ms 甩手），或期间触发键已经接管：
+            // 拖拽已经结束/已经由别人处理，不能再补发 LEFTDOWN，否则浏览器会停在
+            // “左键按下未松开”的拖拽状态直到下一次点击。
+            logln("[drag] handover skipped (drag already ended or taken over)");
+        } else {
+            let packed = LDOWN_POS.load(Ordering::Relaxed);
+            let (cx, cy) = unpack(MOUSE_PACK.load(Ordering::Relaxed));
+            unsafe {
+                if packed != 0 {
+                    let (px, py) = unpack(packed);
+                    mouse_move_abs(px, py);
+                    win::mouse_event(win::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                    if px != cx || py != cy {
+                        mouse_move_abs(cx, cy);
+                    }
+                } else {
+                    win::mouse_event(win::MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0);
+                }
+            }
+            logln("[drag] tab press handed to browser (native tab drag)");
+        }
     }
     let st = SYNTH_PENDING.load(Ordering::Relaxed);
     if st == 0 {
@@ -548,6 +604,9 @@ impl App {
         let (mx, my) = unpack(MOUSE_PACK.load(Ordering::Relaxed));
 
         let trig = self.trigger_down();
+        if TAKEOVER_ARMED.swap(false, Ordering::Relaxed) {
+            self.last_trigger_seen = Some(Instant::now());
+        }
         if trig != getattr_trigger(self) {
             if VERBOSE.load(Ordering::Relaxed) {
                 logln(&format!("[app] trigger {} (vk={:?})", trig, self.trigger));
@@ -566,11 +625,31 @@ impl App {
         if trig && !self.trig_disarmed {
             self.last_trigger_seen = Some(Instant::now());
         }
-        // 兜底：浏览器标签拖拽已交还（HANDED）时按下触发键（右键/Alt…）→ 用物理键状态也能接管成自定义拖动，
-        // 不依赖低级鼠标钩子在拖动中是否收到右键按下。
+        // 兜底：浏览器标签拖拽已交还（HANDED）时按下触发键（右键/Alt…）。
+        // - 标签还在原窗口里拖：Esc 取消浏览器拖拽，接管成自定义窗口拖动；
+        // - 标签已撕出成独立新窗口：绝不能 Esc（会把标签收回原窗口 = 浏览器“恢复”），
+        //   也不抢成自定义拖动（会和浏览器原生拖拽打架）；让浏览器继续拖着新窗口，
+        //   ZoneKit 只负责画布与松手吸附（App 的目标窗口切到新窗口）。
         if HANDED.load(Ordering::Relaxed) && trig {
-            unsafe {
-                takeover_from_handed(mx, my);
+            let det = unsafe { handed_detached_target(mx, my) };
+            if det != 0 {
+                HAND_DETACHED.store(det, Ordering::Relaxed);
+                TAKEOVER_ARMED.store(true, Ordering::Relaxed);
+                if self.pressed {
+                    self.hwnd = det;
+                }
+            } else {
+                unsafe {
+                    takeover_from_handed(mx, my);
+                }
+            }
+        }
+        // 浏览器标签撕出成新窗口后，接管目标是那个新窗口：App 的拖动/吸附目标必须跟着换，
+        // 否则松手时仍会去吸附旧窗口（新窗口留在原地）。
+        if CUSTOM_DRAG.load(Ordering::Relaxed) {
+            let dh = DRAG_HWND.load(Ordering::Relaxed);
+            if dh != 0 && dh != self.hwnd && self.pressed {
+                self.hwnd = dh;
             }
         }
 
@@ -584,6 +663,11 @@ impl App {
     }
 
     fn on_down(&mut self, x: i32, y: i32) {
+        HAND_DETACHED.store(0, Ordering::Relaxed);
+        if !CUSTOM_DRAG.load(Ordering::Relaxed) {
+            DRAG_LAST_HWND.store(0, Ordering::Relaxed);
+            LAST_DRAG_MOVED.store(false, Ordering::Relaxed);
+        }
         let _ = &x;
         let cand = snap::is_candidate(
             snap::root_from_point(x, y),
@@ -711,7 +795,17 @@ impl App {
     }
 
     fn on_up(&mut self, x: i32, y: i32) {
-        let was_drag = self.dragging;
+        let last_hwnd = DRAG_LAST_HWND.swap(0, Ordering::Relaxed);
+        let last_moved = LAST_DRAG_MOVED.swap(false, Ordering::Relaxed);
+        let detached = HAND_DETACHED.swap(0, Ordering::Relaxed);
+        let target = if last_hwnd != 0 && last_moved {
+            last_hwnd
+        } else if detached != 0 {
+            detached
+        } else {
+            self.hwnd
+        };
+        let was_drag = self.dragging || (last_hwnd != 0 && last_moved) || detached != 0;
         let armed = !self.trig_disarmed
             && (self.armed_at.is_some()
                 || self
@@ -723,21 +817,21 @@ impl App {
         if was_drag {
             logln(&format!(
                 "[drag] end hwnd={:#x} armed={armed} target={}",
-                self.hwnd,
+                target,
                 self.hit.map(|i| i as i64).unwrap_or(-1)
             ));
             if !armed {
                 logln("[miss] 拖了但没检测到触发键（Alt/右键 都没被读到）");
             }
         }
-        if was_drag && armed && self.hwnd != 0 {
+        if was_drag && armed && target != 0 {
             let mon = zones::monitor_at(&self.monitors, x, y).cloned();
             if let Some(mon) = mon {
                 self.apply_monitor(&mon);
                 let zs = self.zones.clone();
                 if let Some(idx) = zones::pick_nearest(&zs, x, y, self.cfg.canvas.huge_zone_ratio, self.cfg.canvas.huge_zone_center_radius) {
                     logln(&format!("[drag] up ({x},{y}) -> zone {} (zones={})", idx + 1, zs.len()));
-                    let ok = snap::snap_to(self.hwnd, zs[idx]);
+                    let ok = snap::snap_to(target, zs[idx]);
                     if ok {
                         if verbose() {
                             logln(&format!("[app] snap zone={} ok", idx + 1));
@@ -746,7 +840,7 @@ impl App {
                         logln(&format!(
                             "[miss] 吸附失败 zone={} proc={} （窗口拒绝改变位置/尺寸）",
                             idx + 1,
-                            snap::proc_name(self.hwnd)
+                            snap::proc_name(target)
                         ));
                     }
                 }
@@ -796,6 +890,7 @@ unsafe fn begin_custom_drag(hwnd: win::HWND, x: i32, y: i32) -> bool {
     }
     win::SetForegroundWindow(hwnd);
     DRAG_HWND.store(hwnd, Ordering::Relaxed);
+    DRAG_LAST_HWND.store(hwnd, Ordering::Relaxed);
     DRAG_OFF.store(pack(off_x, off_y), Ordering::Relaxed);
     DRAG_START.store(pack(x, y), Ordering::Relaxed);
     DRAG_MOVED.store(false, Ordering::Relaxed);
@@ -935,16 +1030,60 @@ unsafe fn handover_to_browser() {
     logln("[drag] tab press -> handover to browser");
 }
 
-/// 浏览器正在做标签拖拽时出现触发键（右键 / Alt / Shift）：
+/// 浏览器标签拖拽（HANDED）过程中，标签是否已经撕出成独立新窗口：
+/// 前台窗口或光标下的顶层窗口 ≠ 原窗口、且与原窗口同进程（msedge.exe / chrome.exe）即认为是新窗口。
+/// 没有撕出返回 0。
+unsafe fn handed_detached_target(x: i32, y: i32) -> win::HWND {
+    let orig = HAND_HWND.load(Ordering::Relaxed);
+    if orig == 0 {
+        return 0;
+    }
+    let orig_proc = snap::proc_name(orig);
+    if orig_proc.is_empty() {
+        return 0;
+    }
+    let fg = win::GetForegroundWindow();
+    // 标签还在原窗口里拖时前景窗口就是原窗口：不能因为光标下恰好压着另一个同进程窗口
+    // （第二个 Edge/Chrome 窗口等）就误判成已撕出，否则会吸错窗口。
+    if fg == 0 || fg == orig {
+        return 0;
+    }
+    if win::IsWindow(fg) != 0
+        && win::IsWindowVisible(fg) != 0
+        && snap::proc_name(fg).eq_ignore_ascii_case(&orig_proc)
+    {
+        return fg;
+    }
+    // 前景窗口不是原窗口但暂时取不到/不是同进程（拖拽过渡态）：再看光标下的顶层窗口
+    let under = snap::root_from_point(x, y);
+    if under != 0
+        && under != orig
+        && win::IsWindow(under) != 0
+        && win::IsWindowVisible(under) != 0
+        && snap::proc_name(under).eq_ignore_ascii_case(&orig_proc)
+    {
+        return under;
+    }
+    0
+}
+
+/// 浏览器正在做标签拖拽时出现触发键（右键 / Alt / Shift），且标签还没有撕出成新窗口。
+///
 /// 发 Esc 取消浏览器的标签拖拽（实测 Edge：被撕出的标签会回到原窗口），
 /// 再从最初按下的位置接管成自定义窗口拖动（窗口跟随光标，画布/吸附由 App 处理）。
+/// 已撕出成新窗口的情况不走这里（见 handed_detached_target / tick 的注释）。
 unsafe fn takeover_from_handed(x: i32, y: i32) -> bool {
     let hwnd = HAND_HWND.load(Ordering::Relaxed);
     if hwnd == 0 {
         return false;
     }
+    // 钩子线程与主循环 tick 可能同时/相继看到同一轮触发键：先原子认领，避免重复接管
+    if !HANDED.swap(false, Ordering::Relaxed) {
+        return false;
+    }
+    let fg = win::GetForegroundWindow();
     // 标签拖拽可能已撕出新窗口：前台窗口 + 原始窗口都发一份 Esc
-    let targets = [win::GetForegroundWindow(), hwnd];
+    let targets = [fg, hwnd];
     for h in targets {
         if h != 0 {
             win::PostMessageW(h, win::WM_KEYDOWN as u32, win::VK_ESCAPE as usize, 0);
@@ -955,7 +1094,18 @@ unsafe fn takeover_from_handed(x: i32, y: i32) -> bool {
     if !begin_custom_drag(hwnd, sx, sy) {
         return false;
     }
+    if (win::GetAsyncKeyState(win::VK_LBUTTON) as u16 & 0x8000) == 0 {
+        // 窄竞态：左键抬起可能已经先到（钩子看到 HANDED=false，没走 custom_drag_end）。
+        // 左键已经松开就撤销这次接管，避免 CUSTOM_DRAG 残留、窗口以后粘着光标跑。
+        CUSTOM_DRAG.store(false, Ordering::Relaxed);
+        DRAG_HWND.store(0, Ordering::Relaxed);
+        DRAG_LAST_HWND.store(0, Ordering::Relaxed);
+        LAST_DRAG_MOVED.store(false, Ordering::Relaxed);
+        return false;
+    }
     DRAG_MOVED.store(true, Ordering::Relaxed);
+    TAKEOVER_ARMED.store(true, Ordering::Relaxed);
+    RMB_CANDIDATE.store(false, Ordering::Relaxed);
     let (ox, oy) = unpack(DRAG_OFF.load(Ordering::Relaxed));
     win::SetWindowPos(
         hwnd,
@@ -966,9 +1116,7 @@ unsafe fn takeover_from_handed(x: i32, y: i32) -> bool {
         0,
         win::SWP_NOZORDER | win::SWP_NOACTIVATE | win::SWP_NOSIZE,
     );
-    HANDED.store(false, Ordering::Relaxed);
     LDOWN_TAB.store(false, Ordering::Relaxed);
-    RMB_CANDIDATE.store(false, Ordering::Relaxed);
     logln(&format!(
         "[drag] handed-over tab drag -> Esc cancel & custom drag hwnd={hwnd:#x} ({sx},{sy})"
     ));
@@ -1162,6 +1310,7 @@ unsafe fn custom_drag_end(x: i32, y: i32) {
         return;
     }
     let moved = DRAG_MOVED.swap(false, Ordering::Relaxed);
+    LAST_DRAG_MOVED.store(moved, Ordering::Relaxed);
     DRAG_HWND.store(0, Ordering::Relaxed);
     if moved {
         logln(&format!("[drag] custom drag end ({x},{y})"));
@@ -1191,6 +1340,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                     LDOWN_IN_REGION.store(false, Ordering::Relaxed);
                     HANDED.store(false, Ordering::Relaxed);
                     HAND_HWND.store(0, Ordering::Relaxed);
+                    HAND_DETACHED.store(0, Ordering::Relaxed);
                     let hwnd = snap::root_from_point(info.pt.x, info.pt.y);
                     let mut took = false;
                     if try_tab_drag(hwnd, info) {
@@ -1285,7 +1435,14 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                         l.read().map_or(false, |hc| cfg_trigger_active(&hc))
                     });
                     if trig {
-                        takeover_from_handed(info.pt.x, info.pt.y);
+                        let det = handed_detached_target(info.pt.x, info.pt.y);
+                        if det != 0 {
+                            // 撕出的新窗口：保持浏览器原生拖拽，只记下吸附目标并让 App 武装画布
+                            HAND_DETACHED.store(det, Ordering::Relaxed);
+                            TAKEOVER_ARMED.store(true, Ordering::Relaxed);
+                        } else {
+                            takeover_from_handed(info.pt.x, info.pt.y);
+                        }
                     }
                 } else if RMOUSE_DOWN.load(Ordering::Relaxed) && !MOUSE_DOWN.load(Ordering::Relaxed) {
                     // 右键先按下的拖动：落点在标题栏/标签条时开始自定义拖动
@@ -1312,6 +1469,7 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                     ));
                 }
                 RMB_CANDIDATE.store(false, Ordering::Relaxed);
+                SWALLOW_RUP.store(false, Ordering::Relaxed);
                 if !synth {
                     let mut taken = false;
                     // 左键已按在标签条上（我们接管中），这时按下右键（触发键）：
@@ -1328,12 +1486,21 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                         // 右键点击补发」那条路。普通内容区的左键+右键不在这里吞，避免抢别的软件手势。
                         swallow = true;
                         taken = true;
+                        SWALLOW_RUP.store(true, Ordering::Relaxed);
                         if HANDED.load(Ordering::Relaxed) {
                             let right_ok = HOOK_CFG.get().map_or(false, |l| {
                                 l.read().map_or(false, |hc| hc.right_ok)
                             });
                             if right_ok {
-                                takeover_from_handed(info.pt.x, info.pt.y);
+                                let det = handed_detached_target(info.pt.x, info.pt.y);
+                                if det != 0 {
+                                    // 已撕出成独立新窗口：不发 Esc（会回并），不抢原生拖拽，
+                                    // 只记下新窗口作为松手吸附目标
+                                    HAND_DETACHED.store(det, Ordering::Relaxed);
+                                    TAKEOVER_ARMED.store(true, Ordering::Relaxed);
+                                } else {
+                                    takeover_from_handed(info.pt.x, info.pt.y);
+                                }
                             }
                         }
                     }
@@ -1361,7 +1528,11 @@ unsafe extern "system" fn mouse_proc(code: i32, wp: win::WPARAM, lp: win::LPARAM
                 RMOUSE_DOWN.store(false, Ordering::Relaxed);
                 let injected = info.flags & win::LLMHF_INJECTED != 0;
                 let synth = injected && win::GetTickCount64() < SYNTH_UNTIL.load(Ordering::Relaxed);
-                if !synth {
+                if SWALLOW_RUP.swap(false, Ordering::Relaxed) {
+                    // 右键按下已作为触发键吞掉 → 抬起同样不放行，避免浏览器误弹右键菜单
+                    RMB_CANDIDATE.store(false, Ordering::Relaxed);
+                    swallow = true;
+                } else if !synth {
                     if RMB_DRAGGING.swap(false, Ordering::Relaxed) {
                         RMB_CANDIDATE.store(false, Ordering::Relaxed);
                         custom_drag_end(info.pt.x, info.pt.y);
@@ -1438,6 +1609,15 @@ const TRAY_ID: u32 = 0x5A4B;
 /// 托盘图标所在的消息窗句柄（气泡通知用）
 static TRAY_HWND: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
 const WM_TRAY: win::UINT = win::WM_APP + 1;
+/// 托盘图标是否已成功加入通知区
+static TRAY_OK: AtomicBool = AtomicBool::new(false);
+/// 失败后下一次重试的时间点（GetTickCount64 毫秒）
+static TRAY_RETRY_AT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TRAY_TRIES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+/// 缓存的 HICON：重试时不再重复 LoadImage
+static TRAY_ICON: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+/// RegisterWindowMessageW("TaskbarCreated") 的返回值；explorer 重启/任务栏重建时会广播
+static WM_TASKBARCREATED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// 优先用 exe 同目录的 zonekit.ico（用户可自行替换），缺失时回退系统默认图标
 fn load_app_icon() -> isize {
@@ -1473,11 +1653,41 @@ unsafe fn tray_add(hwnd: win::HWND) {
     nid.uID = TRAY_ID;
     nid.uFlags = win::NIF_MESSAGE | win::NIF_ICON | win::NIF_TIP;
     nid.uCallbackMessage = WM_TRAY;
-    nid.hIcon = load_app_icon();
+    let mut hicon = TRAY_ICON.load(Ordering::Relaxed);
+    if hicon == 0 {
+        hicon = load_app_icon();
+        TRAY_ICON.store(hicon, Ordering::Relaxed);
+    }
+    nid.hIcon = hicon;
     let tip = win::wide("zonekit 右键：设置 / 重载 / 预览 / 退出");
     let n = tip.len().min(127);
     nid.szTip[..n].copy_from_slice(&tip[..n]);
-    win::Shell_NotifyIconW(win::NIM_ADD, &nid);
+    if win::Shell_NotifyIconW(win::NIM_ADD, &nid) != 0 {
+        TRAY_OK.store(true, Ordering::Relaxed);
+        TRAY_TRIES.store(0, Ordering::Relaxed);
+        logln("[zonekit] tray added, loop tick=16ms");
+    } else {
+        // 开机自启时 explorer 可能还没把通知区建好 → Shell_NotifyIconW 失败。
+        // 置失败标记，由主循环每 500ms 重试，直到成功为止（不阻塞主线程）。
+        TRAY_OK.store(false, Ordering::Relaxed);
+        let n = TRAY_TRIES.fetch_add(1, Ordering::Relaxed) + 1;
+        TRAY_RETRY_AT.store(win::GetTickCount64() + 500, Ordering::Relaxed);
+        if n == 1 || n % 20 == 0 {
+            logln(&format!(
+                "[zonekit] tray add FAILED (Shell_NotifyIcon=0, try #{n}), retry in 500ms"
+            ));
+        }
+    }
+}
+
+/// 主循环每 tick 调用：托盘添加失败就每 500ms 重试一次，直到成功
+unsafe fn tray_tick(hwnd: win::HWND) {
+    if hwnd == 0 || TRAY_OK.load(Ordering::Relaxed) {
+        return;
+    }
+    if win::GetTickCount64() >= TRAY_RETRY_AT.load(Ordering::Relaxed) {
+        tray_add(hwnd);
+    }
 }
 
 unsafe fn tray_remove(hwnd: win::HWND) {
@@ -1579,6 +1789,13 @@ unsafe fn show_menu(hwnd: win::HWND) {
 }
 
 unsafe extern "system" fn msg_proc(hwnd: win::HWND, msg: win::UINT, wp: win::WPARAM, lp: win::LPARAM) -> win::LRESULT {
+    // explorer 重启/任务栏重建后，原来的托盘图标会消失；收到 TaskbarCreated 广播后补回来
+    let tb = WM_TASKBARCREATED.load(Ordering::Relaxed);
+    if tb != 0 && msg == tb {
+        logln("[zonekit] TaskbarCreated -> tray_add");
+        tray_add(hwnd);
+        return 0;
+    }
     match msg {
         win::WM_TIMER => {
             static ONCE: AtomicBool = AtomicBool::new(false);
@@ -2209,6 +2426,9 @@ fn main() {
             lpszClassName: cls.as_ptr(),
         };
         win::RegisterClassW(&wc);
+        // 注册 explorer 的 "TaskbarCreated" 广播消息：explorer 重启/任务栏重建后用它补回托盘图标
+        let tb_name = win::wide("TaskbarCreated");
+        WM_TASKBARCREATED.store(win::RegisterWindowMessageW(tb_name.as_ptr()), Ordering::Relaxed);
         let title = win::wide("zonekit-msg");
         // 必须是**顶层窗口**才能收到 WM_DISPLAYCHANGE 广播（message-only 窗口收不到）。
         // 用 WS_POPUP + TOOLWINDOW 且从不 ShowWindow：不可见、不进任务栏，但能收广播。
@@ -2231,7 +2451,6 @@ fn main() {
             return;
         }
         tray_add(hwnd);
-        logln(&format!("[zonekit] tray added, loop tick={TICK_MS}ms"));
         out!("[zonekit] running");
 
         let mut msg = win::MSG {
@@ -2255,6 +2474,8 @@ fn main() {
                 win::TranslateMessage(&msg);
                 win::DispatchMessageW(&msg);
             }
+            // 开机时 explorer 通知区可能还没就绪：托盘没加上就每 500ms 重试
+            tray_tick(hwnd);
             if let Ok(mut a) = app().try_lock() {
                 a.tick();
             }

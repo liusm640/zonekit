@@ -1,4 +1,14 @@
-# zonekit 路线图 / 状态（v0.3.18）
+# zonekit 路线图 / 状态（v0.3.20）
+
+## 已完成（0.3.20）
+- [x] **标签拖拽接手加固（快速拖不动修复）**：handover 补发 LEFTDOWN 时先在**原按下点**（LDOWN_POS）绝对移动鼠标并按下，再绝对移回用户当前光标位置；解决快速拖动（光标已离开标签条/窗口）时按当前位置补发浏览器不启动原生标签拖拽的问题
+- [x] **验证**：N100 真实交互会话快速拖标签（同一 tick 内光标已到页面区）撕出成两窗；S1 撕出后右键触发、S2 未撕出右键、S3 普通拖拽、S4 `--update-check` 回归全过；`cargo test --release` 11 项通过
+
+## 已完成（0.3.19）
+- [x] **自动更新默认关闭 + 更新静默**：`[update] enabled` 默认 `false`（出厂 config.toml 同步）；`fetch_latest` / 下载 / `tar` 解包 / PowerShell 替换全部 `CREATE_NO_WINDOW`，不再闪黑框
+- [x] **撕出标签后右键触发不回并**：HANDED 拖标签若已撕出成新窗口（前台/光标下为同进程新窗口），触发键不再发 Esc，保留浏览器原生拖拽新窗口，ZoneKit 只显示画布并在松手时吸附新窗口；未撕出仍走 Esc + 原窗口自定义拖动
+- [x] **触发键右键抬起吞掉**：作为触发键的 RDOWN 配套 RUP 一并吞掉，避免 DefWindowProc 由 WM_RBUTTONUP 合成 WM_CONTEXTMENU 导致松手弹页面右键菜单
+- [x] **验证**：N100 真实交互会话（1920x1080 Edge 测试窗）自动拖标签撕出 → 右键触发 → 两窗保留、新窗吸附 zone 3、旧窗不动、无右键菜单；`cargo test --release` 11 项通过
 
 ## 已完成（0.1.0 / 0.2.0）
 - [x] **真正的安装器**：Inno Setup `packaging/zonekit.iss`，GitHub Actions 自动构建 `ZoneKit-Setup-<ver>.exe`

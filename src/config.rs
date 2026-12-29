@@ -294,7 +294,7 @@ impl Default for RendererCfg {
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct UpdateCfg {
-    /// GitHub 发布新版本后自动下载并升级（默认开启）
+    /// GitHub 发布新版本后自动下载并升级（默认关闭，避免后台静默升级）
     pub enabled: bool,
     /// 检查更新的间隔（小时）
     pub check_interval_hours: u32,
@@ -302,7 +302,7 @@ pub struct UpdateCfg {
 
 impl Default for UpdateCfg {
     fn default() -> Self {
-        Self { enabled: true, check_interval_hours: 6 }
+        Self { enabled: false, check_interval_hours: 6 }
     }
 }
 
@@ -426,9 +426,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn update_default_enabled() {
+    fn update_default_disabled() {
         let cfg = Config::default();
-        assert!(cfg.update.enabled);
+        assert!(!cfg.update.enabled);
         assert_eq!(cfg.update.check_interval_hours, 6);
     }
 

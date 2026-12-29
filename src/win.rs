@@ -237,6 +237,7 @@ pub type WNDENUMPROC = unsafe extern "system" fn(HWND, LPARAM) -> BOOL;
 #[link(name = "user32")]
 extern "system" {
     pub fn RegisterClassW(lpWndClass: *const WNDCLASSW) -> ATOM;
+    pub fn RegisterWindowMessageW(lpString: *const WCHAR) -> UINT;
     pub fn CreateWindowExW(
         dwExStyle: DWORD,
         lpClassName: *const WCHAR,
@@ -626,10 +627,19 @@ extern "system" {
 }
 
 
+pub const MOUSEEVENTF_MOVE: DWORD = 0x0001;
 pub const MOUSEEVENTF_LEFTDOWN: DWORD = 0x0002;
 pub const MOUSEEVENTF_LEFTUP: DWORD = 0x0004;
 pub const MOUSEEVENTF_RIGHTDOWN: DWORD = 0x0008;
 pub const MOUSEEVENTF_RIGHTUP: DWORD = 0x0010;
+pub const MOUSEEVENTF_ABSOLUTE: DWORD = 0x8000;
+/// 绝对坐标按整个虚拟桌面（多显示器）映射，而不是只映射主显示器
+pub const MOUSEEVENTF_VIRTUALDESK: DWORD = 0x4000;
+
+pub const SM_XVIRTUALSCREEN: i32 = 76;
+pub const SM_YVIRTUALSCREEN: i32 = 77;
+pub const SM_CXVIRTUALSCREEN: i32 = 78;
+pub const SM_CYVIRTUALSCREEN: i32 = 79;
 
 #[link(name = "user32")]
 extern "system" {
